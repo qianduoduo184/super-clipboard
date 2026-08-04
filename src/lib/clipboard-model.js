@@ -58,9 +58,19 @@ export function getVisibleFilters(config) {
     .filter(Boolean);
 }
 
+function isHashCodeOrPath(str) {
+  if (!str) return true;
+  const trimmed = str.trim();
+  if (trimmed.includes('\\') || trimmed.includes('/') || trimmed.includes('blobs')) return true;
+  if (trimmed.startsWith('image:')) return true;
+  if (/^[0-9a-fA-F]{20,}$/.test(trimmed)) return true;
+  if (/\.(bmp|png|jpg|jpeg|tmp|blob)$/i.test(trimmed)) return true;
+  return false;
+}
+
 export function getVisualPreview(item) {
   if (item.type === 'image') {
-    if (!item.preview || item.preview.includes('\\') || item.preview.includes('/') || item.preview.includes('blobs')) {
+    if (isHashCodeOrPath(item.preview)) {
       return '图片';
     }
     return normalizePreview(item.preview, 88);

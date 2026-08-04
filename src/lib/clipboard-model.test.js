@@ -88,11 +88,25 @@ test('getVisibleFilters falls back to all when config is empty', () => {
   );
 });
 
-test('getVisualPreview hides image file paths and names', () => {
+test('getVisualPreview hides image file paths and random hash codes', () => {
   assert.equal(
     getVisualPreview({
       type: 'image',
       preview: 'C:\\Users\\user\\AppData\\Roaming\\super-clipboard\\blobs\\image.bmp',
+    }),
+    '图片',
+  );
+  assert.equal(
+    getVisualPreview({
+      type: 'image',
+      preview: 'c646277f7ea9cdece801de708f25f7607cb4d29e54a13dabd',
+    }),
+    '图片',
+  );
+  assert.equal(
+    getVisualPreview({
+      type: 'image',
+      preview: 'image:1234567890abcdef1234567890abcdef',
     }),
     '图片',
   );
