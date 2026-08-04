@@ -334,10 +334,10 @@ kbd {
 
 .history-item {
   display: grid;
-  grid-template-columns: 24px 30px minmax(0, 1fr) 20px;
+  grid-template-columns: 20px 24px 30px minmax(0, 1fr) auto;
+  gap: 8px;
   align-items: center;
   width: 100%;
-  min-height: 66px;
   min-height: 68px;
   padding: 10px 12px;
   border: 0;
@@ -375,6 +375,7 @@ kbd {
 }
 
 .history-item.image-row {
+  grid-template-columns: 20px 24px 104px minmax(0, 1fr) auto;
   align-items: flex-start;
   padding: 12px;
   min-height: 136px;
@@ -1237,12 +1238,12 @@ select:focus-visible,
 }
 
 .history-item .item-checkbox {
-  margin-right: 6px;
   width: 16px;
   height: 16px;
   cursor: pointer;
   accent-color: var(--primary);
-  flex-shrink: 0;
+  align-self: center;
+  justify-self: center;
 }
 
 .history-item.is-multi-selected {
