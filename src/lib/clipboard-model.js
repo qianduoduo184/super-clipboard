@@ -60,7 +60,10 @@ export function getVisibleFilters(config) {
 
 export function getVisualPreview(item) {
   if (item.type === 'image') {
-    return '';
+    if (!item.preview || item.preview.includes('\\') || item.preview.includes('/') || item.preview.includes('blobs')) {
+      return '图片';
+    }
+    return normalizePreview(item.preview, 88);
   }
   return normalizePreview(item.preview, 88);
 }

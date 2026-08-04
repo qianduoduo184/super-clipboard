@@ -393,19 +393,23 @@ kbd {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  align-items: flex-start;
   min-height: 104px;
   padding-top: 0;
+  text-align: left;
 }
 
 .history-item.image-row .item-preview {
   flex: 0 0 auto;
   padding-bottom: 8px;
+  text-align: left;
 }
 
 .history-item.image-row .item-meta {
   margin-top: 0;
   flex: 0 0 auto;
   align-self: flex-start;
+  text-align: left;
 }
 
 .history-item:hover,
