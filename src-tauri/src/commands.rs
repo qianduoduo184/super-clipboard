@@ -356,6 +356,129 @@ pub fn delete_item(app: AppHandle, state: State<'_, AppState>, id: String) -> Re
 }
 
 #[tauri::command]
+pub fn batch_delete_items(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+) -> Result<(), String> {
+    crate::diagnostics::info(format!("command: batch_delete_items count={}", ids.len()));
+    let repository = state.repository.lock().map_err(|error| error.to_string())?;
+    repository.batch_soft_delete(&ids).map_err(|error| error.to_string())?;
+    drop(repository);
+
+    if let Err(error) = crate::storage::capacity::clear_capacity_status_if_recovered(
+        &app,
+        &state.capacity_status,
+        &state.image_store,
+    ) {
+        crate::diagnostics::warn(format!(
+            "command: failed to refresh capacity status after batch delete: {error}"
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn batch_toggle_favorite(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    favorite: bool,
+) -> Result<(), String> {
+    crate::diagnostics::info(format!(
+        "command: batch_toggle_favorite count={} favorite={favorite}",
+        ids.len()
+    ));
+    let repository = state.repository.lock().map_err(|error| error.to_string())?;
+    repository
+        .batch_set_favorite(&ids, favorite)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn batch_paste_items(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    delimiter: String,
+    plain_text: Option<bool>,
+) -> Result<(), String> {
+    crate::diagnostics::info(format!("command: batch_paste_items count={}", ids.len()));
+    if ids.is_empty() {
+        return Ok(());
+    }
+
+    let repository = state.repository.lock().map_err(|error| error.to_string())?;
+    let mut items = Vec::new();
+    for id in &ids {
+        if let Ok(Some(item)) = repository.get_item(id) {
+            items.push(item);
+        }
+    }
+    drop(repository);
+
+    if items.is_empty() {
+        return Err("no items found to paste".to_string());
+    }
+
+    // Check if all items are files
+    let all_files = items.iter().all(|item| item.item_type == "files");
+    if all_files {
+        let mut file_paths: Vec<String> = Vec::new();
+        for item in &items {
+            if let Some(ref content) = item.content {
+                if let Ok(paths) = serde_json::from_str::<Vec<String>>(content) {
+                    for p in paths {
+                        if !file_paths.contains(&p) {
+                            file_paths.push(p);
+                        }
+                    }
+                }
+            }
+        }
+        if !file_paths.is_empty() {
+            #[cfg(target_os = "windows")]
+            crate::clipboard::win::write_files_to_clipboard(&file_paths)
+                .map_err(|error| error.to_string())?;
+            #[cfg(target_os = "windows")]
+            crate::clipboard::win::simulate_paste_shortcut().map_err(|error| error.to_string())?;
+            return Ok(());
+        }
+    }
+
+    // Otherwise, join as text
+    let mut text_parts = Vec::new();
+    for item in &items {
+        if item.item_type == "files" {
+            if let Some(ref content) = item.content {
+                if let Ok(paths) = serde_json::from_str::<Vec<String>>(content) {
+                    text_parts.push(paths.join("\n"));
+                }
+            }
+        } else if item.item_type == "html" {
+            if let Some(ref content) = item.content {
+                if plain_text.unwrap_or(true) {
+                    text_parts.push(html_to_plain_text(content));
+                } else {
+                    text_parts.push(content.clone());
+                }
+            }
+        } else if let Some(ref content) = item.content {
+            text_parts.push(content.clone());
+        } else if !item.preview.is_empty() {
+            text_parts.push(item.preview.clone());
+        }
+    }
+
+    let joined_text = text_parts.join(&delimiter);
+    #[cfg(target_os = "windows")]
+    crate::clipboard::win::write_text_to_clipboard(&joined_text)
+        .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "windows")]
+    crate::clipboard::win::simulate_paste_shortcut().map_err(|error| error.to_string())?;
+
+    Ok(())
+}
+
+#[tauri::command]
 pub fn reorder_items(state: State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
     crate::diagnostics::info(format!("command: reorder_items count={}", ids.len()));
     let repository = state.repository.lock().map_err(|error| error.to_string())?;

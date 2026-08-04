@@ -1255,6 +1255,34 @@ mod tests {
     }
 
     #[test]
+    fn batch_set_favorite_updates_multiple_items() {
+        let repository = open_test_repository();
+        let item1 = repository.insert_or_touch(text_draft("item 1")).unwrap();
+        let item2 = repository.insert_or_touch(text_draft("item 2")).unwrap();
+
+        repository.batch_set_favorite(&[item1.id.clone(), item2.id.clone()], true).unwrap();
+        assert!(repository.get_item(&item1.id).unwrap().unwrap().favorite);
+        assert!(repository.get_item(&item2.id).unwrap().unwrap().favorite);
+
+        repository.batch_set_favorite(&[item1.id.clone()], false).unwrap();
+        assert!(!repository.get_item(&item1.id).unwrap().unwrap().favorite);
+        assert!(repository.get_item(&item2.id).unwrap().unwrap().favorite);
+    }
+
+    #[test]
+    fn batch_soft_delete_removes_multiple_items() {
+        let repository = open_test_repository();
+        let item1 = repository.insert_or_touch(text_draft("item 1")).unwrap();
+        let item2 = repository.insert_or_touch(text_draft("item 2")).unwrap();
+        let item3 = repository.insert_or_touch(text_draft("item 3")).unwrap();
+
+        repository.batch_soft_delete(&[item1.id.clone(), item2.id.clone()]).unwrap();
+        assert!(repository.get_item(&item1.id).unwrap().is_none());
+        assert!(repository.get_item(&item2.id).unwrap().is_none());
+        assert!(repository.get_item(&item3.id).unwrap().is_some());
+    }
+
+    #[test]
     #[ignore] // Long-running test, run with: cargo test -- --ignored
     fn performance_test_1000_items_insert_and_search() {
         let repository = open_test_repository();
@@ -1979,6 +2007,20 @@ impl ClipboardRepository {
         Ok(())
     }
 
+    pub fn batch_set_favorite(&self, ids: &[String], favorite: bool) -> anyhow::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let fav_val = if favorite { 1 } else { 0 };
+        for id in ids {
+            self.conn.execute(
+                "UPDATE clipboard_items SET favorite = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+                params![fav_val, id],
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn toggle_pin(&self, id: &str) -> anyhow::Result<()> {
         self.conn.execute(
             "UPDATE clipboard_items SET pinned = CASE pinned WHEN 1 THEN 0 ELSE 1 END WHERE id = ?1",
@@ -1999,6 +2041,26 @@ impl ClipboardRepository {
         transaction.commit()?;
         Ok(())
     }
+
+    pub fn batch_soft_delete(&self, ids: &[String]) -> anyhow::Result<()> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let blob_paths = self.content_paths_for_ids(ids)?;
+        let transaction = self.conn.unchecked_transaction()?;
+        enqueue_cleanup_paths(&transaction, &blob_paths)?;
+        let now = Utc::now().timestamp_micros();
+        for id in ids {
+            transaction.execute(
+                "UPDATE clipboard_items SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+                params![now, id],
+            )?;
+            transaction.execute("DELETE FROM clipboard_items_fts WHERE id = ?1", params![id])?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
 
     pub fn prune_history(&self, max_history_items: i64, retention_days: i64) -> anyhow::Result<()> {
         let now = Utc::now().timestamp_micros();

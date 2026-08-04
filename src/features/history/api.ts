@@ -114,12 +114,24 @@ export async function toggleFavorite(id: string) {
   return invoke<void>('toggle_favorite', { id });
 }
 
+export async function batchToggleFavorite(ids: string[], favorite: boolean) {
+  return invoke<void>('batch_toggle_favorite', { ids, favorite });
+}
+
 export async function togglePin(id: string) {
   return invoke<void>('toggle_pin', { id });
 }
 
 export async function deleteItem(id: string) {
   return invoke<void>('delete_item', { id });
+}
+
+export async function batchDeleteItem(ids: string[]) {
+  return invoke<void>('batch_delete_items', { ids });
+}
+
+export async function batchPasteItems(ids: string[], delimiter: string, plainText?: boolean) {
+  return invoke<void>('batch_paste_items', { ids, delimiter, plainText: plainText ?? null });
 }
 
 export async function reorderItems(ids: string[]) {

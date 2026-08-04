@@ -58,6 +58,9 @@ import {
   type ViewClipboardItem,
 } from './lib/clipboard-adapter';
 import {
+  batchDeleteItem,
+  batchPasteItems,
+  batchToggleFavorite,
   copyItem,
   checkForUpdates,
   deleteItem as deleteBackendItem,
@@ -215,6 +218,118 @@ export default function App() {
   const [navConfigOpen, setNavConfigOpen] = useState(false);
   const [draggingFilterKey, setDraggingFilterKey] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; item: ClipboardItem } | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [lastClickedId, setLastClickedId] = useState<string | null>(null);
+  const [delimiter, setDelimiter] = useState<string>('\n');
+  const [customDelimiter, setCustomDelimiter] = useState<string>('');
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+    setLastClickedId(id);
+    setSelectedId(id);
+  }
+
+  function selectRange(id: string) {
+    if (!lastClickedId) {
+      toggleSelect(id);
+      return;
+    }
+    const visible = visibleItems.map((item) => item.id);
+    const fromIdx = visible.indexOf(lastClickedId);
+    const toIdx = visible.indexOf(id);
+    if (fromIdx === -1 || toIdx === -1) {
+      toggleSelect(id);
+      return;
+    }
+    const start = Math.min(fromIdx, toIdx);
+    const end = Math.max(fromIdx, toIdx);
+    const rangeIds = visible.slice(start, end + 1);
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      rangeIds.forEach((rId) => next.add(rId));
+      return next;
+    });
+    setSelectedId(id);
+  }
+
+  function selectAll() {
+    setSelectedIds(new Set(visibleItems.map((item) => item.id)));
+  }
+
+  function clearSelection() {
+    setSelectedIds(new Set());
+    setLastClickedId(null);
+  }
+
+  async function handleBatchPaste() {
+    if (selectedIds.size === 0) return;
+    const orderedSelectedIds = visibleItems
+      .filter((item) => selectedIds.has(item.id))
+      .map((item) => item.id);
+    if (orderedSelectedIds.length === 0) return;
+
+    const activeDelimiter = delimiter === 'custom' ? customDelimiter : delimiter;
+    if (backendAvailable) {
+      try {
+        await getCurrentWindow().hide();
+        await batchPasteItems(orderedSelectedIds, activeDelimiter);
+        setStatusMessage(`已拼接粘贴 ${orderedSelectedIds.length} 项记录`);
+        clearSelection();
+      } catch (error) {
+        await getCurrentWindow().show();
+        await getCurrentWindow().setFocus();
+        setStatusMessage(getErrorMessage(error, '批量粘贴失败'));
+      }
+      return;
+    }
+
+    const selectedItems = visibleItems.filter((item) => selectedIds.has(item.id));
+    const text = selectedItems.map((item) => item.preview).join(activeDelimiter);
+    await navigator.clipboard?.writeText(text);
+    setStatusMessage(`已复制 ${orderedSelectedIds.length} 项（演示模式）`);
+  }
+
+  async function handleBatchDelete() {
+    if (selectedIds.size === 0) return;
+    const idsToDel = Array.from(selectedIds);
+    if (backendAvailable) {
+      try {
+        await batchDeleteItem(idsToDel);
+        setStatusMessage(`已删除 ${idsToDel.length} 项记录`);
+      } catch (error) {
+        setStatusMessage(getErrorMessage(error, '批量删除失败'));
+      }
+    }
+    setItems((current) => current.filter((item) => !selectedIds.has(item.id)));
+    clearSelection();
+  }
+
+  async function handleBatchFavorite(fav: boolean) {
+    if (selectedIds.size === 0) return;
+    const idsToFav = Array.from(selectedIds);
+    if (backendAvailable) {
+      try {
+        await batchToggleFavorite(idsToFav, fav);
+        setStatusMessage(fav ? `已收藏 ${idsToFav.length} 项` : `已取消收藏 ${idsToFav.length} 项`);
+      } catch (error) {
+        setStatusMessage(getErrorMessage(error, '批量收藏失败'));
+      }
+    }
+    setItems((current) =>
+      current.map((item) => (selectedIds.has(item.id) ? { ...item, favorite: fav } : item))
+    );
+    if (backendAvailable) {
+      setRefreshVersion((current) => current + 1);
+    }
+  }
   const [previewPaneWidth, setPreviewPaneWidth] = useState(0.47);
   const [isResizing, setIsResizing] = useState(false);
   const historyListRef = useRef<HTMLDivElement | null>(null);
@@ -681,6 +796,8 @@ export default function App() {
         setContextMenu(null);
       } else if (navConfigOpen) {
         setNavConfigOpen(false);
+      } else if (selectedIds.size > 0) {
+        clearSelection();
       } else if (query) {
         // Clear search query first
         setQuery('');
@@ -690,6 +807,15 @@ export default function App() {
         void getCurrentWindow().hide();
       }
       return;
+    }
+
+    if ((event.ctrlKey || event.metaKey) && (event.key === 'a' || event.key === 'A')) {
+      const activeTag = document.activeElement?.tagName;
+      if (activeTag !== 'INPUT' && activeTag !== 'TEXTAREA') {
+        event.preventDefault();
+        selectAll();
+        return;
+      }
     }
 
     if (settingsOpen || visibleItems.length === 0) return;
@@ -707,13 +833,21 @@ export default function App() {
 
     if (event.key === 'Enter') {
       event.preventDefault();
-      pasteSelectedItem();
+      if (selectedIds.size > 1) {
+        void handleBatchPaste();
+      } else {
+        void pasteSelectedItem();
+      }
       return;
     }
 
-    if (event.key === 'Delete' && selectedItem) {
+    if (event.key === 'Delete') {
       event.preventDefault();
-      void deleteItem(selectedItem.id);
+      if (selectedIds.size > 1) {
+        void handleBatchDelete();
+      } else if (selectedItem) {
+        void deleteItem(selectedItem.id);
+      }
     }
   }
 
@@ -1080,6 +1214,53 @@ export default function App() {
         </div>
       )}
 
+      {selectedIds.size > 0 && (
+        <div className="batch-action-bar">
+          <div className="batch-info">
+            <span className="batch-count">已选择 {selectedIds.size} 项</span>
+            <button className="text-button" onClick={selectAll}>全选 ({visibleItems.length})</button>
+            <button className="text-button" onClick={clearSelection}>取消选择</button>
+          </div>
+          <div className="batch-controls">
+            <div className="delimiter-selector">
+              <label htmlFor="delimiter-select">分隔符:</label>
+              <select
+                id="delimiter-select"
+                value={delimiter}
+                onChange={(e) => setDelimiter(e.target.value)}
+              >
+                <option value={'\n'}>\n (换行)</option>
+                <option value=" ">空格</option>
+                <option value=",">逗号 (,)</option>
+                <option value={'\n\n'}>\n\n (双换行)</option>
+                <option value="|">| (竖线)</option>
+                <option value="custom">自定义...</option>
+              </select>
+              {delimiter === 'custom' && (
+                <input
+                  className="custom-delimiter-input"
+                  value={customDelimiter}
+                  onChange={(e) => setCustomDelimiter(e.target.value)}
+                  placeholder="分隔符"
+                />
+              )}
+            </div>
+            <button className="batch-btn primary" onClick={() => void handleBatchPaste()} title="按拼接分隔符组合粘贴所选项目">
+              <Copy size={14} /> 拼接粘贴
+            </button>
+            <button className="batch-btn" onClick={() => void handleBatchFavorite(true)} title="将选中的项目加入收藏">
+              <Heart size={14} /> 批量收藏
+            </button>
+            <button className="batch-btn" onClick={() => void handleBatchFavorite(false)} title="取消选中项目的收藏">
+              <Heart size={14} fill="currentColor" /> 取消收藏
+            </button>
+            <button className="batch-btn danger" onClick={() => void handleBatchDelete()} title="删除选中的所有记录">
+              <Trash2 size={14} /> 批量删除
+            </button>
+          </div>
+        </div>
+      )}
+
       <section
         className={previewEnabled ? 'content-grid' : 'content-grid no-preview'}
         style={previewEnabled ? {
@@ -1102,7 +1283,11 @@ export default function App() {
             <button
               key={item.id}
               className={[
-                selectedItem?.id === item.id ? 'history-item selected' : 'history-item',
+                selectedIds.has(item.id)
+                  ? 'history-item selected is-multi-selected'
+                  : selectedItem?.id === item.id
+                    ? 'history-item selected'
+                    : 'history-item',
                 draggingId === item.id ? 'dragging' : '',
                 item.type === 'image' ? 'image-row' : '',
               ].join(' ')}
@@ -1131,16 +1316,36 @@ export default function App() {
               onDragEnd={() => setDraggingId(null)}
               onClick={(e) => {
                 // Only trigger click if not dragging
-                if (!draggingId) {
+                if (draggingId) return;
+                if (e.ctrlKey || e.metaKey) {
+                  toggleSelect(item.id);
+                } else if (e.shiftKey) {
+                  selectRange(item.id);
+                } else if (selectedIds.size > 0) {
+                  toggleSelect(item.id);
+                } else {
                   void pasteListItem(item);
                 }
               }}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                if (!selectedIds.has(item.id)) {
+                  setSelectedId(item.id);
+                }
                 setContextMenu({ x: e.clientX, y: e.clientY, item });
               }}
             >
+              <input
+                type="checkbox"
+                className="item-checkbox"
+                checked={selectedIds.has(item.id)}
+                onChange={(e) => {
+                  e.stopPropagation();
+                  toggleSelect(item.id);
+                }}
+                onClick={(e) => e.stopPropagation()}
+              />
               <span className="drag-handle-icon">
                 <GripVertical size={16} />
               </span>
