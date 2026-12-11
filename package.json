@@ -1,6 +1,6 @@
 {
   "name": "super-clipboard",
-  "version": "1.1.10",
+  "version": "1.1.11",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "ci:frontend": "npm test && npm run typecheck",
     "preview": "vite preview",
     "test": "node --test",
+    "test:ui": "npm run build && node scripts/verify-ui.mjs",
     "typecheck": "tsc --noEmit",
     "tauri": "tauri"
   },
@@ -25,6 +26,7 @@
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.1",
+    "playwright": "1.62.1",
     "typescript": "^5.5.4",
     "vite": "^5.4.0"
   }

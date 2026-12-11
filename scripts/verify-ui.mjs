@@ -1,0 +1,305 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {mkdir, readFile} from 'node:fs/promises';
+import {extname, resolve, sep} from 'node:path';
+import {chromium} from 'playwright';
+import {createDefaultSettings} from '../src/lib/settings-model.js';
+
+// Tests the real React pages and CSS using an isolated Tauri command fixture.
+// Clipboard writes, file opening and other Windows actions are recorded only.
+const port = 1421;
+const base = `http://127.0.0.1:${port}`;
+const output = resolve('.tmp/ui-checks');
+await mkdir(output, {recursive: true});
+const manifest = JSON.parse(await readFile('package.json', 'utf8'));
+const defaults = createDefaultSettings();
+defaults.theme_mode = 'system';
+
+function pdfFixture() {
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>'];
+  for (let page = 1; page <= 2; page++) {
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 7 0 R >> >> /Contents ${page === 1 ? 4 : 6} 0 R >>`);
+    const stream = `BT /F1 20 Tf 40 720 Td (UI verification page ${page}) Tj ET`;
+    objects.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`);
+  }
+  objects.push('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  let pdf = '%PDF-1.4\n'; const offsets = [0];
+  objects.forEach((object, index) => {offsets.push(pdf.length); pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;});
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  pdf += offsets.slice(1).map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(pdf);
+}
+const pdf = pdfFixture();
+const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="200"><rect width="1200" height="200" fill="#2f6fed"/><text x="30" y="100" fill="white" font-size="36">Long screenshot preview fixture</text></svg>';
+const dist = resolve('dist');
+const mime = {'.html': 'text/html', '.js': 'application/javascript', '.mjs': 'application/javascript', '.css': 'text/css', '.bcmap': 'application/octet-stream', '.pfb': 'application/octet-stream', '.ttf': 'font/ttf', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon'};
+const server = createServer(async (request, response) => {
+  const url = new URL(request.url, base);
+  const path = resolve(dist, `.${decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)}`);
+  if (!path.startsWith(`${dist}${sep}`)) {response.writeHead(403); response.end(); return;}
+  try {const body = await readFile(path); response.writeHead(200, {'Content-Type': mime[extname(path)] || 'application/octet-stream'}); response.end(body);}
+  catch {response.writeHead(404); response.end();}
+});
+let browser;
+try {
+  await readFile(resolve(dist, 'index.html'));
+  await new Promise((done, reject) => {server.once('error', reject); server.listen(port, '127.0.0.1', done);});
+  browser = await chromium.launch({channel: process.env.UI_BROWSER_CHANNEL || 'chrome', headless: true, args: ['--proxy-server=direct://', '--proxy-bypass-list=*']});
+  const profiles = [
+    {name: 'default-light', width: 900, height: 680, colorScheme: 'light', deviceScaleFactor: 2},
+    {name: 'default-dark', width: 900, height: 680, colorScheme: 'dark', deviceScaleFactor: 2},
+    {name: 'minimum-light', width: 760, height: 560, colorScheme: 'light', deviceScaleFactor: 1},
+    {name: 'minimum-dark', width: 760, height: 560, colorScheme: 'dark', deviceScaleFactor: 2},
+  ];
+  for (const profile of profiles) {
+    const context = await browser.newContext({viewport: {width: profile.width, height: profile.height}, deviceScaleFactor: profile.deviceScaleFactor, colorScheme: profile.colorScheme});
+    const page = await context.newPage();
+    page.setDefaultTimeout(7000);
+    const errors = []; page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/__ui_media/**', route => route.fulfill(route.request().url().endsWith('/pdf') ? {contentType: 'application/pdf', body: pdf} : {contentType: 'image/svg+xml', body: svg}));
+    await page.addInitScript(({defaults, version}) => {
+      window.isTauri = true;
+      const records = [
+        {id: 'text-1', hash: 'text-1', item_type: 'text', preview: '第一条文本记录', content: '第一条文本记录的完整内容', source_app: 'Notepad.exe', size_bytes: 40},
+        {id: 'image-1', hash: 'image-1', item_type: 'image', preview: '长条截图', content_path: 'fixture.png', thumbnail_path: 'fixture.png', source_app: 'Paint.exe', size_bytes: 4000},
+        {id: 'text-2', hash: 'text-2', item_type: 'text', preview: '第二条文本记录', content: '第二条文本记录的完整内容', source_app: 'Notepad.exe', size_bytes: 40},
+      ].map(item => ({favorite: false, pinned: false, created_at: Date.now() * 1000, updated_at: Date.now() * 1000, ...item}));
+      const state = window.__uiFixture = {settings: structuredClone(defaults), failSave: false, partialSave: false, delaySave: 0, calls: [], files: new Map()};
+      let callbackId = 0;
+      window.__TAURI_INTERNALS__ = {
+        metadata: {currentWindow: {label: 'main'}, currentWebview: {label: 'main'}},
+        transformCallback(callback) {const id = ++callbackId; window[`_${id}`] = callback; return id;},
+        convertFileSrc(path, protocol) {return `${location.origin}/__ui_media/${protocol === 'file-preview' && path === 'pdf' ? 'pdf' : 'image'}`;},
+        async invoke(command, args = {}) {
+          state.calls.push({command, args});
+          if (command === 'get_settings') return structuredClone(state.settings);
+          if (command === 'update_settings') {
+            await new Promise(done => setTimeout(done, state.delaySave));
+            if (state.failSave) {if (state.partialSave) state.settings = structuredClone(args.nextSettings); throw new Error('测试保存失败');}
+            state.settings = structuredClone(args.nextSettings); return structuredClone(state.settings);
+          }
+          if (command === 'update_file_search_settings') {state.settings.file_search = structuredClone(args.options); return args.options;}
+          if (command === 'get_diagnostics') return {app_data_dir: 'C:\\UI Test', log_path: 'C:\\UI Test\\app.log'};
+          if (command === 'plugin:app|version') return version;
+          if (command === 'get_clipboard_status') return {blocked: false, message: '', required_additional: 0, revision: 0};
+          if (command === 'search_items') return {items: records.filter(item => !args.query || item.preview.includes(args.query)), next_cursor: null};
+          if (command === 'get_item_detail') return records.find(item => item.id === args.id) ?? null;
+          if (command === 'delete_item') {const index = records.findIndex(item => item.id === args.id); if (index >= 0) records.splice(index, 1); return;}
+          if (command === 'select_directory') return 'C:\\UI Test';
+          if (command === 'get_file_search_status') return {state: 'ready', exePath: 'C:\\Everything.exe', version: '1.4.1', indexReady: true, fastSorts: ['modified_desc', 'modified_asc', 'name_asc', 'name_desc', 'size_desc', 'path_asc'], message: '已连接 Everything'};
+          if (command === 'search_files') {
+            const request = args.request; const extension = request.category === 'images' ? 'svg' : request.category === 'excel' ? 'xlsx' : request.category === 'txt' ? 'txt' : request.category === 'word' ? 'docx' : request.category === 'ppt' ? 'pptx' : request.category === 'archives' ? 'zip' : 'pdf';
+            const items = Array.from({length: Math.min(50, 120 - request.offset)}, (_, row) => {
+              const index = request.offset + row;
+              const item = {token: `file-${extension}-${index}`, name: `${request.rootPath ? '目录文件' : '预览验证'}-${index}.${extension}`, extension, isDirectory: false, fullPath: `C:\\UI Test\\${'很长的文件路径\\'.repeat(8)}预览验证-${index}.${extension}`, size: 1024, modifiedAt: Date.now(), createdAt: Date.now()};
+              state.files.set(item.token, item); return item;
+            });
+            return {requestId: request.requestId, items, total: 120, nextOffset: request.offset + 50 < 120 ? request.offset + 50 : null, effectiveSort: request.sort, elapsedMs: 12};
+          }
+          if (command === 'get_file_search_detail') return state.files.get(args.token);
+          if (command === 'get_file_preview') {
+            const file = state.files.get(args.request.token);
+            const kind = file.extension === 'svg' ? 'image' : file.extension === 'xlsx' ? 'table' : ['txt', 'docx'].includes(file.extension) ? 'text' : file.extension === 'pptx' ? 'slides' : file.extension === 'zip' ? 'archive' : 'pdf';
+            return {requestId: args.request.requestId, kind, text: '文本预览内容\n'.repeat(300), sheets: kind === 'table' ? ['工作表1', '工作表2'] : [], sheet: args.request.sheet || '工作表1', rows: Array.from({length: 200}, (_, index) => [`第${index + 1}行`, '单元格内容', '100']), slide: args.request.slide || 0, slideCount: 2, entries: [{name: 'archive.txt', isDirectory: false, size: 100}], mediaToken: kind === 'pdf' ? 'pdf' : kind === 'image' ? 'image' : null, truncated: false, message: null};
+          }
+          if (command === 'toggle_pin' || command === 'toggle_favorite') {const item = records.find(item => item.id === args.id); if (item) item[command === 'toggle_pin' ? 'pinned' : 'favorite'] = !item[command === 'toggle_pin' ? 'pinned' : 'favorite']; return;}
+          if (command.startsWith('plugin:event|')) return ++callbackId;
+          if (['paste_item', 'copy_item', 'cancel_file_search', 'open_file_search_result', 'copy_file_search_path', 'set_recording_enabled'].includes(command) || command.startsWith('plugin:window|')) return;
+          throw new Error(`Unexpected test command: ${command}`);
+        },
+      };
+    }, {defaults, version: manifest.version});
+    await page.goto(base, {waitUntil: 'domcontentloaded', timeout: 30000});
+    await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor();
+    assert.ok((await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).innerText()).includes('1 分钟前'));
+    const search = page.getByRole('textbox', {name: '搜索剪贴板记录'});
+    await search.focus();
+    assert.equal(await search.evaluate(element => getComputedStyle(element).outlineStyle), 'none');
+    assert.notEqual(await page.locator('.search-row').evaluate(element => getComputedStyle(element).boxShadow), 'none');
+    assert.ok(!(await search.getAttribute('placeholder')).includes('来源'));
+    await page.getByRole('button', {name: '粘贴记录：长条截图', exact: true}).hover();
+    assert.notEqual(await page.locator('.history-item.selected').evaluate(element => getComputedStyle(element).backgroundColor), await page.getByRole('button', {name: '粘贴记录：长条截图', exact: true}).evaluate(element => getComputedStyle(element).backgroundColor));
+    assert.ok((await page.locator('.detail-record-name').textContent()).includes('第一条文本记录'));
+    await page.getByRole('button', {name: '预览记录：长条截图', exact: true}).click();
+    await page.getByRole('img', {name: '长条截图', exact: true}).waitFor();
+    await page.waitForFunction(() => {const image = document.querySelector('.image-media-scroll img'); const scroll = document.querySelector('.image-media-scroll'); return image?.naturalWidth === 1200 && image.clientWidth === scroll.clientWidth;});
+    await page.getByRole('combobox', {name: '图片缩放'}).selectOption('actual');
+    await page.waitForFunction(() => document.querySelector('.image-media-scroll img')?.clientWidth === 1200);
+    await page.locator('.image-media-scroll').evaluate(element => {element.scrollLeft = 100;});
+    assert.ok(await page.locator('.image-media-scroll').evaluate(element => element.scrollLeft > 0));
+    await page.getByRole('button', {name: '放大查看', exact: true}).click();
+    const dialog = page.getByRole('dialog'); await dialog.waitFor();
+    await page.keyboard.press('Shift+Tab'); await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '关闭放大预览');
+    await page.keyboard.press('Escape'); await dialog.waitFor({state: 'detached'});
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '放大查看');
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'plugin:window|hide').length), 0);
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'paste_item').length), 0);
+    await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).click();
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'paste_item').length), 1);
+    await page.screenshot({path: resolve(output, `${profile.name}-clipboard.png`)});
+    const clipboardGrid = await page.locator('.content-grid').boundingBox();
+    const clipboardPane = await page.locator('.detail-pane').boundingBox();
+    assert.ok(clipboardPane.x + clipboardPane.width <= clipboardGrid.x + clipboardGrid.width + 0.5);
+    const clipboardHandle = await page.getByRole('separator').boundingBox();
+    await page.mouse.move(clipboardHandle.x + clipboardHandle.width / 2, clipboardHandle.y + clipboardHandle.height / 2);
+    await page.mouse.down(); await page.mouse.move(clipboardHandle.x - 20, clipboardHandle.y + clipboardHandle.height / 2); await page.mouse.up();
+    assert.ok((await page.locator('.detail-pane').boundingBox()).width > clipboardPane.width);
+    await page.getByRole('separator').focus(); await page.keyboard.press('End');
+    assert.ok(await page.locator('.history-item').evaluateAll(rows => rows.every(row => Math.abs(row.getBoundingClientRect().height - Number.parseFloat(row.style.minHeight)) < 0.5)));
+    await page.keyboard.press('ArrowRight');
+    await page.getByRole('button', {name: '粘贴记录：第二条文本记录', exact: true}).click({modifiers: ['Control']});
+    await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).click({modifiers: ['Control']});
+    assert.equal(await page.locator('.history-item[aria-current="true"]').count(), 1);
+    assert.equal(await page.locator('.history-item input:checked').count(), 2);
+    assert.ok((await page.locator('.detail-record-name').innerText()).includes('第一条文本记录'));
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'paste_item').length), 1);
+    await page.getByRole('button', {name: '取消选择', exact: true}).click();
+    const actions = page.locator('.detail-actions');
+    await actions.getByRole('button', {name: '仅复制', exact: true}).click();
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'copy_item').length), 1);
+    await actions.getByRole('button', {name: '置顶', exact: true}).click();
+    await actions.getByRole('button', {name: '取消置顶', exact: true}).waitFor();
+    await actions.getByRole('button', {name: '收藏', exact: true}).click();
+    await actions.getByRole('button', {name: '取消收藏', exact: true}).waitFor();
+    await actions.getByRole('button', {name: '删除当前记录', exact: true}).click();
+    await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor({state: 'detached'});
+    console.log(`PASS ${profile.name}: clipboard selection, focus, image preview and one-click paste`);
+
+    await page.getByRole('button', {name: '文件搜索', exact: true}).click();
+    const results = page.locator('.file-results'); await results.getByRole('option').first().waitFor();
+    await page.waitForFunction(() => document.querySelector('.file-pdf canvas')?.dataset.renderedPage === '1');
+    assert.equal(await page.locator('.file-information').getAttribute('open'), null);
+    await page.locator('.file-information summary').click();
+    assert.ok((await page.locator('.file-preview-body').boundingBox()).height > (await page.locator('.file-detail').boundingBox()).height * 0.45);
+    await page.locator('.file-information summary').click();
+    await page.locator('.file-information summary').focus(); await page.keyboard.press('Enter');
+    assert.equal(await page.locator('.file-information').getAttribute('open'), '');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('.file-information').getAttribute('open'), null);
+    assert.ok(await page.getByRole('combobox', {name: '文件排序'}).evaluate(element => !!element.closest('.file-results-toolbar')));
+    assert.ok(await results.getByRole('option').first().evaluate(element => element.clientHeight <= 64));
+    const canvas = await page.locator('.file-pdf canvas').evaluate(element => ({pixels: element.width, width: element.getBoundingClientRect().width}));
+    assert.ok(Math.abs(canvas.pixels / canvas.width - profile.deviceScaleFactor) < 0.02);
+    await page.getByRole('combobox', {name: 'PDF 缩放'}).selectOption('actual');
+    await page.waitForFunction(() => Math.abs(document.querySelector('.file-pdf canvas')?.getBoundingClientRect().width - 600) < 1);
+    const controls = page.locator('.file-pdf .file-preview-controls'); const controlBefore = await controls.boundingBox();
+    await page.locator('.file-pdf .file-media-scroll').evaluate(element => {element.scrollTop = 200;});
+    assert.equal(Math.round((await controls.boundingBox()).y), Math.round(controlBefore.y));
+    await controls.getByRole('button', {name: '下一页', exact: true}).click();
+    await page.waitForFunction(() => document.querySelector('.file-pdf .file-preview-controls')?.textContent.includes('2 / 2'));
+    await controls.getByRole('button', {name: '放大查看', exact: true}).click(); await page.getByRole('dialog').waitFor();
+    await page.getByRole('button', {name: '关闭放大预览', exact: true}).click(); await page.getByRole('dialog').waitFor({state: 'detached'});
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '放大查看');
+    await page.getByRole('combobox', {name: 'PDF 缩放'}).selectOption('fit');
+    await page.getByRole('checkbox', {name: '紧凑列表'}).uncheck();
+    assert.ok(await results.getByRole('option').first().evaluate(element => element.clientHeight >= 82));
+    await page.getByRole('checkbox', {name: '紧凑列表'}).check();
+    const separator = page.getByRole('separator'); const panelBefore = await page.locator('.file-detail').boundingBox();
+    const handle = await separator.boundingBox();
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down(); await page.mouse.move(handle.x - 18, handle.y + handle.height / 2); await page.mouse.up();
+    assert.ok((await page.locator('.file-detail').boundingBox()).width > panelBefore.width);
+    await separator.focus(); await page.keyboard.press('ArrowLeft');
+    assert.ok((await page.locator('.file-detail').boundingBox()).width > panelBefore.width);
+    await page.getByRole('checkbox', {name: '文件预览', exact: true}).uncheck();
+    assert.equal(await page.locator('.file-detail').count(), 0); assert.equal(await separator.count(), 0);
+    assert.ok((await results.boundingBox()).width > profile.width * 0.7);
+    await page.getByRole('checkbox', {name: '文件预览', exact: true}).check();
+    await page.locator('.file-pagination').getByRole('button', {name: '下一页', exact: true}).click();
+    await results.getByRole('option', {name: /预览验证-50/}).waitFor();
+    await page.getByRole('combobox', {name: '文件排序'}).selectOption('name_asc');
+    await results.getByRole('option', {name: /预览验证-0\.pdf/}).waitFor();
+    const searchFiles = page.getByRole('textbox', {name: '搜索本机文件'}); await searchFiles.focus(); await page.keyboard.press('ArrowDown');
+    await page.waitForFunction(() => document.querySelector('.file-result.selected strong')?.textContent.includes('-1.pdf'));
+    await page.waitForFunction(() => document.querySelector('.file-pdf canvas')?.dataset.renderedPage === '1');
+    await page.screenshot({path: resolve(output, `${profile.name}-files.png`)});
+    await page.getByRole('button', {name: '选择目录', exact: true}).click();
+    await page.waitForFunction(() => window.__uiFixture.calls.filter(call => call.command === 'search_files').slice(-1)[0]?.args.request.rootPath === 'C:\\UI Test');
+    await results.getByRole('option', {name: /目录文件-0/}).waitFor();
+    await page.getByRole('combobox', {name: '搜索目录', exact: true}).selectOption('');
+    await results.getByRole('option', {name: /预览验证-0\.pdf/}).waitFor();
+    await page.locator('.file-detail-actions').getByRole('button', {name: '打开', exact: true}).click();
+    await page.locator('.file-detail-actions').getByRole('button', {name: '定位', exact: true}).click();
+    await page.locator('.file-detail-actions').getByRole('button', {name: '复制路径', exact: true}).click();
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'open_file_search_result').length), 2);
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'copy_file_search_path').length), 1);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    console.log(`PASS ${profile.name}: compact rows, split pane, PDF DPI/scroll/zoom, paging, sorting and keyboard`);
+
+    await page.getByRole('button', {name: 'Excel', exact: true}).click(); await page.locator('.file-table tbody tr').first().waitFor();
+    await page.getByRole('combobox', {name: '工作表', exact: true}).selectOption('工作表2');
+    await page.getByRole('button', {name: 'TXT', exact: true}).click(); await page.locator('.file-text').waitFor();
+    await page.getByRole('button', {name: 'Word', exact: true}).click(); await page.locator('.file-text').waitFor();
+    await page.getByRole('button', {name: 'PPT', exact: true}).click(); await page.getByRole('button', {name: '下一张', exact: true}).waitFor();
+    await page.getByRole('button', {name: '下一张', exact: true}).click(); await page.waitForFunction(() => document.querySelector('.file-preview-body .file-preview-controls')?.textContent.includes('2 / 2'));
+    await page.getByRole('button', {name: '压缩文件', exact: true}).click(); await page.locator('.file-archive-list').getByText('archive.txt', {exact: true}).waitFor();
+    await page.getByRole('button', {name: '图片', exact: true}).click(); await page.getByRole('combobox', {name: '图片缩放'}).waitFor();
+    await page.getByRole('button', {name: '打开设置', exact: true}).click();
+    await page.getByRole('button', {name: '跟随系统', exact: true}).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), profile.colorScheme);
+    await page.evaluate(() => {window.__uiFixture.failSave = true; window.__uiFixture.delaySave = 120;});
+    await page.getByRole('button', {name: '亮色', exact: true}).click();
+    await page.waitForFunction(() => document.querySelector('.settings-list').disabled);
+    await page.locator('.settings-status.error').waitFor();
+    assert.equal(await page.getByRole('button', {name: '跟随系统', exact: true}).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), profile.colorScheme);
+    await page.evaluate(() => {window.__uiFixture.failSave = false;});
+    await page.getByRole('button', {name: '重试保存', exact: true}).click(); await page.locator('.settings-status.success').waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'light');
+    await page.getByRole('button', {name: '跟随系统', exact: true}).click(); await page.locator('.settings-status.success').waitFor();
+    await page.emulateMedia({colorScheme: profile.colorScheme === 'light' ? 'dark' : 'light'});
+    await page.waitForFunction(color => document.documentElement.dataset.theme === color, profile.colorScheme === 'light' ? 'dark' : 'light');
+    await page.emulateMedia({colorScheme: profile.colorScheme});
+    await page.waitForFunction(color => document.documentElement.dataset.theme === color, profile.colorScheme);
+    await page.screenshot({path: resolve(output, `${profile.name}-settings.png`)});
+    await page.getByRole('button', {name: '记录规则', exact: true}).click();
+    await page.evaluate(() => {window.__uiFixture.failSave = true;});
+    const recording = page.getByRole('checkbox', {name: /记录剪贴板/});
+    await recording.click(); await page.locator('.settings-status.error').waitFor();
+    assert.equal(await recording.isChecked(), true);
+    const capacity = page.getByRole('combobox', {name: /最大历史条数/});
+    await capacity.selectOption('5000'); await page.locator('.settings-status.error').waitFor();
+    assert.equal(await capacity.inputValue(), '10000');
+    await page.evaluate(() => {window.__uiFixture.failSave = false;});
+    await page.getByRole('button', {name: '常规', exact: true}).click();
+    await page.evaluate(() => {window.__uiFixture.failSave = true; window.__uiFixture.partialSave = true;});
+    await page.getByRole('button', {name: '暗色', exact: true}).click(); await page.locator('.settings-status.error').waitFor();
+    assert.equal(await page.getByRole('button', {name: '暗色', exact: true}).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), 'dark');
+    await page.evaluate(() => {window.__uiFixture.failSave = false; window.__uiFixture.partialSave = false;});
+    await page.getByRole('button', {name: '常规', exact: true}).focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.textContent), '记录规则');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.activeElement).outlineWidth), '2px');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.getByRole('button', {name: '记录规则', exact: true}).getAttribute('aria-pressed'), 'true');
+    for (const [name, text] of [['记录规则', '最大历史条数'], ['快捷键', '全局快捷键'], ['备份与存储', '导出备份'], ['诊断与关于', '运行日志']]) {
+      await page.getByRole('button', {name, exact: true}).click();
+      await page.locator('.settings-section:not([hidden])').getByText(text, {exact: true}).first().waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+    }
+    await page.getByRole('button', {name: '快捷键', exact: true}).click();
+    await page.getByRole('button', {name: '修改', exact: true}).click();
+    await page.locator('.shortcut-capture.capturing').waitFor();
+    await page.getByRole('button', {name: '常规', exact: true}).click();
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', {name: '剪贴板', exact: true}).waitFor();
+    assert.equal(errors.length, 0, errors.join('\n'));
+    console.log(`PASS ${profile.name}: settings navigation, save failure/retry, follow-system theme and no runtime errors`);
+    await context.close();
+  }
+  console.log(`UI verification passed. Screenshots: ${output}`);
+} catch (error) {
+  const page = browser?.contexts().slice(-1)[0]?.pages().slice(-1)[0];
+  if (page) {
+    await page.screenshot({path: resolve(output, 'failure.png')}).catch(() => {});
+    console.error('Page:', await page.locator('body').innerText().catch(() => 'unavailable'));
+  }
+  throw error;
+} finally {
+  await browser?.close();
+  await new Promise(done => server.close(done));
+}

@@ -8,9 +8,10 @@ pub struct FileSearchSettings {
     pub recent_dirs: Vec<String>,
     pub sort: crate::file_search::Sort,
     pub preview_enabled: bool,
+    pub compact_results: bool,
 }
 impl Default for FileSearchSettings {
-    fn default() -> Self { Self { everything_path: None, recent_dirs: vec![], sort: crate::file_search::Sort::ModifiedDesc, preview_enabled: true } }
+    fn default() -> Self { Self { everything_path: None, recent_dirs: vec![], sort: crate::file_search::Sort::ModifiedDesc, preview_enabled: true, compact_results: true } }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +63,7 @@ pub struct AppSettings {
 pub enum ThemeMode {
     Light,
     Dark,
+    System,
 }
 
 impl Default for ThemeMode {
@@ -112,5 +114,54 @@ impl AppSettings {
         let content = serde_json::to_string_pretty(self)?;
         std::fs::write(path, content)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_file_search_settings_gain_compact_results_without_losing_preferences() {
+        let settings: FileSearchSettings = serde_json::from_value(serde_json::json!({
+            "everything_path": null,
+            "recent_dirs": ["C:\\Docs"],
+            "sort": "name_asc",
+            "preview_enabled": false
+        })).unwrap();
+        assert!(settings.compact_results);
+        assert!(!settings.preview_enabled);
+        assert_eq!(settings.recent_dirs, vec!["C:\\Docs"]);
+        let mut settings = settings;
+        settings.compact_results = false;
+        let restored: FileSearchSettings = serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert!(!restored.compact_results);
+    }
+
+    #[test]
+    fn theme_preferences_persist_and_legacy_modes_remain_readable() {
+        for mode in ["light", "dark", "system"] {
+            let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+            value["theme_mode"] = serde_json::json!(mode);
+            let settings: AppSettings = serde_json::from_value(value).unwrap();
+            let path = std::env::temp_dir().join(format!(
+                "super-clipboard-theme-{}.json",
+                uuid::Uuid::new_v4()
+            ));
+            settings.save(&path).unwrap();
+            let loaded = AppSettings::load(&path);
+            std::fs::remove_file(&path).unwrap();
+            let loaded = loaded.unwrap();
+            assert_eq!(serde_json::to_value(&loaded).unwrap()["theme_mode"], mode);
+            assert_eq!(loaded.global_shortcut, settings.global_shortcut);
+        }
+    }
+
+    #[test]
+    fn legacy_settings_without_theme_keep_the_default() {
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("theme_mode");
+        let loaded: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(serde_json::to_value(loaded).unwrap()["theme_mode"], "light");
     }
 }

@@ -3,7 +3,8 @@ export const FILE_CATEGORIES = [
   {key: 'ppt', label: 'PPT'}, {key: 'excel', label: 'Excel'}, {key: 'pdf', label: 'PDF'},
   {key: 'txt', label: 'TXT'}, {key: 'images', label: '图片'}, {key: 'archives', label: '压缩文件'},
 ];
-export function defaultFileSearchSettings() { return {everything_path: null, recent_dirs: [], sort: 'modified_desc', preview_enabled: true}; }
+export function defaultFileSearchSettings() { return {everything_path: null, recent_dirs: [], sort: 'modified_desc', preview_enabled: true, compact_results: true}; }
+export function fileRowHeight(compact) { return compact ? 60 : 84; }
 export function rememberDirectory(directories, path) { return [path, ...directories.filter(value => value.toLowerCase() !== path.toLowerCase())].slice(0, 10); }
 export function currentFileResponse(expected, response) { return expected === response.requestId; }
 export function filePageOffset(page, total, size = 50) { return (Math.min(Math.max(1, Math.trunc(Number(page)) || 1), Math.max(1, Math.ceil(total / size))) - 1) * size; }

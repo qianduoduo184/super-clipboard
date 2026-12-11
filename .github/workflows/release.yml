@@ -64,6 +64,9 @@ jobs:
       - name: Run frontend checks
         run: npm run ci:frontend
 
+      - name: Run UI regression checks
+        run: npm run test:ui
+
       - name: Run Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
@@ -96,15 +99,18 @@ jobs:
 
             **版本**: v${{ steps.version.outputs.version }}
 
-            新增 Everything 文件搜索：目录与文件类型筛选、分页排序、文件信息展示，以及文本、图片、PDF、Office 内容和压缩包目录预览。需要安装并运行 Everything 1.4.1 或更高版本。
+            当前功能：Everything 目录与文件类型快速搜索、分页排序、折叠文件信息、独立内容预览、紧凑列表和可调整分栏。图片与 PDF 支持缩放和放大查看，PDF 支持高清屏渲染。需要安装并运行 Everything 1.4.1 或更高版本。
+
+            设置页支持分组导航、保存失败恢复与重试，以及亮色、暗色和跟随 Windows 系统主题。剪贴板提供独立预览入口、明确的选中状态和紧凑操作工具栏。
 
             验证内容：
             - npm test
             - npm run typecheck
+            - npm run test:ui
             - cargo test --locked --manifest-path src-tauri/Cargo.toml
             - Tauri Windows release build
 
-            Office 预览展示文字或表格内容；复杂版式和旧版 DOC/PPT 请使用默认程序查看。预览读取限制及完整功能说明见 README 和 docs/file-search.md。
+            Office 预览展示文字或表格内容；复杂版式和旧版 DOC/PPT 请使用默认程序查看。完整说明见 README、docs/file-search.md 和 docs/ui-optimization.md。
           releaseDraft: false
           prerelease: false
 
@@ -132,11 +138,14 @@ jobs:
 
             **版本**: v${{ steps.version.outputs.version }}
 
-            新增 Everything 文件搜索：目录与文件类型筛选、分页排序、文件信息展示，以及文本、图片、PDF、Office 内容和压缩包目录预览。需要安装并运行 Everything 1.4.1 或更高版本。
+            当前功能：Everything 目录与文件类型快速搜索、分页排序、折叠文件信息、独立内容预览、紧凑列表和可调整分栏。图片与 PDF 支持缩放和放大查看，PDF 支持高清屏渲染。需要安装并运行 Everything 1.4.1 或更高版本。
+
+            设置页支持分组导航、保存失败恢复与重试，以及亮色、暗色和跟随 Windows 系统主题。剪贴板提供独立预览入口、明确的选中状态和紧凑操作工具栏。
 
             验证内容：
             - npm test
             - npm run typecheck
+            - npm run test:ui
             - cargo test --locked --manifest-path src-tauri/Cargo.toml
             - Tauri Windows release build
 

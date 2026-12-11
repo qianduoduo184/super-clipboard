@@ -1,5 +1,5 @@
-import { useEffect, useState, type KeyboardEvent } from 'react';
-import { ArrowLeft, Database, Download, Eye, FileText, Filter, FolderOpen, HardDrive, Keyboard, Moon, Power, Shield, Sun, Trash2, Upload } from 'lucide-react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { ArrowLeft, Database, Download, Eye, FileText, Filter, FolderOpen, HardDrive, Keyboard, Monitor, Moon, Power, Shield, Sun, Trash2, Upload } from 'lucide-react';
 import {
   checkForUpdates,
   clearHistory,
@@ -22,6 +22,8 @@ import {
   createDefaultSettings,
   formatShortcutFromEvent,
   mergeSettings,
+  getErrorMessage,
+  settingsStatusTone,
   shouldClearHistory,
   updateSettingValue,
   validateShortcut,
@@ -59,6 +61,10 @@ export default function SettingsView({
   const [pendingLogDir, setPendingLogDir] = useState<string | null>(null);
   const [pendingBackup, setPendingBackup] = useState<{ path: string; info: BackupInfo } | null>(null);
   const [appVersion, setAppVersion] = useState<string>('');
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [settingsSection, setSettingsSection] = useState('general');
+  const savingRef = useRef(false);
+  const [failedSettings, setFailedSettings] = useState<AppSettings | null>(null);
 
   useEffect(() => {
     getCurrentVersion().then(setAppVersion).catch(() => setAppVersion('未知版本'));
@@ -97,19 +103,34 @@ export default function SettingsView({
   }, [onRecordingLoaded]);
 
   async function saveSettings(nextSettings: AppSettings) {
-    setSettings(nextSettings);
-    applyThemeMode(nextSettings.theme_mode);
-    onRecordingChange(nextSettings.recording_enabled);
-    onSettingsChanged(nextSettings);
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSavingSettings(true);
+    setFailedSettings(null);
+    setStatus('正在保存设置…');
     try {
       const savedSettings = await updateSettings(nextSettings);
       const mergedSettings = mergeSettings(savedSettings);
       setSettings(mergedSettings);
       applyThemeMode(mergedSettings.theme_mode);
+      onRecordingLoaded(mergedSettings.recording_enabled);
       onSettingsChanged(mergedSettings);
       setStatus('设置已保存');
-    } catch {
-      setStatus('后端不可用，设置仅在当前界面生效');
+    } catch (error) {
+      setFailedSettings(nextSettings);
+      let recovery = '界面保留上次设置';
+      try {
+        const persisted = mergeSettings(await getSettings());
+        setSettings(persisted);
+        applyThemeMode(persisted.theme_mode);
+        onRecordingLoaded(persisted.recording_enabled);
+        onSettingsChanged(persisted);
+        recovery = '已恢复为本地保存的设置';
+      } catch {}
+      setStatus(`保存失败：${getErrorMessage(error, '无法连接本地服务')}。${recovery}，可重试`);
+    } finally {
+      savingRef.current = false;
+      setSavingSettings(false);
     }
   }
 
@@ -418,29 +439,30 @@ export default function SettingsView({
     <main className="app-shell settings-shell" onKeyDown={handleKeyboard}>
       <section className="toolbar">
         <div className="title-group">
-          <button className="icon-button" title="返回" aria-label="返回历史记录" onClick={onBack}>
+          <button className="icon-button" title="返回" aria-label="返回上一页" onClick={onBack}>
             <ArrowLeft size={18} />
           </button>
           <div>
             <h1>设置</h1>
-            <div className="app-status connected">
+            <div className={`app-status settings-status ${settingsStatusTone(status)}`}>
               <span className="status-dot" aria-hidden="true" />
-              <p role="status" aria-live="polite">{status}</p>
+              <p role="status" aria-live="polite" title={status}>{status}</p>
             </div>
           </div>
         </div>
+        {failedSettings && <button className="workspace-button" disabled={savingSettings} onClick={() => void saveSettings(failedSettings)}>重试保存</button>}
       </section>
 
-      <section className="settings-list">
-        <div className="setting-section-divider">常规</div>
-
-        <div className="setting-row">
+      <nav className="settings-navigation" aria-label="设置分组">{[{id: 'general', label: '常规'}, {id: 'history', label: '记录规则'}, {id: 'shortcuts', label: '快捷键'}, {id: 'storage', label: '备份与存储'}, {id: 'about', label: '诊断与关于'}].map(group => <button key={group.id} className={settingsSection === group.id ? 'active' : ''} aria-pressed={settingsSection === group.id} aria-controls={`settings-${group.id}-title`} onClick={() => {setCapturingShortcut(false); setShortcutDraft(''); setShortcutError(''); setSettingsSection(group.id); document.querySelector('.settings-list')?.scrollTo(0, 0);}}>{group.label}</button>)}</nav>
+      <fieldset className="settings-list" disabled={savingSettings} aria-busy={savingSettings}>
+<section className="settings-section" hidden={settingsSection !== 'general'} aria-labelledby="settings-general-title"><h2 id="settings-general-title" className="settings-section-title">常规</h2>
+<div className="setting-row theme-setting">
           <span className="setting-icon"><Sun size={18} /></span>
           <span>
             <strong>主题</strong>
-            <small>切换亮色或暗色显示模式</small>
+            <small>选择亮色、暗色，或随 Windows 系统主题自动切换</small>
           </span>
-          <div className="segmented-control" aria-label="主题模式">
+          <div className="segmented-control theme-selector" role="group" aria-label="主题模式">
             <button
               className={settings.theme_mode === 'light' ? 'active' : ''}
               aria-pressed={settings.theme_mode === 'light'}
@@ -457,25 +479,17 @@ export default function SettingsView({
               <Moon size={15} />
               暗色
             </button>
+            <button
+              className={settings.theme_mode === 'system' ? 'active' : ''}
+              aria-pressed={settings.theme_mode === 'system'}
+              onClick={() => void saveSettings(updateSettingValue(settings, 'theme_mode', 'system'))}
+            >
+              <Monitor size={15} />
+              跟随系统
+            </button>
           </div>
         </div>
-
-        <label className="setting-row">
-          <span className="setting-icon"><Power size={18} /></span>
-          <span>
-            <strong>记录剪贴板</strong>
-            <small>关闭后不会写入新的历史记录</small>
-          </span>
-          <input
-            type="checkbox"
-            checked={settings.recording_enabled}
-            onChange={(event) =>
-              void saveSettings(updateSettingValue(settings, 'recording_enabled', event.target.checked))
-            }
-          />
-        </label>
-
-        <label className="setting-row">
+<label className="setting-row">
           <span className="setting-icon"><Eye size={18} /></span>
           <span>
             <strong>详情预览</strong>
@@ -489,9 +503,61 @@ export default function SettingsView({
             }
           />
         </label>
-
-
-        <label className="setting-row">
+<label className="setting-row">
+          <span className="setting-icon"><Power size={18} /></span>
+          <span>
+            <strong>开机启动</strong>
+            <small>登录 Windows 后自动启动后台监听</small>
+          </span>
+          <input
+            type="checkbox"
+            checked={settings.autostart_enabled}
+            onChange={(event) =>
+              void saveSettings(updateSettingValue(settings, 'autostart_enabled', event.target.checked))
+            }
+          />
+        </label>
+<label className="setting-row">
+          <span className="setting-icon"><Download size={18} /></span>
+          <span>
+            <strong>自动检查更新</strong>
+            <small>每天第一次启动时检查 GitHub Release 更新</small>
+          </span>
+          <input
+            type="checkbox"
+            checked={settings.auto_update_enabled}
+            onChange={(event) =>
+              void saveSettings(updateSettingValue(settings, 'auto_update_enabled', event.target.checked))
+            }
+          />
+        </label>
+<div className="setting-row">
+          <span className="setting-icon"><Download size={18} /></span>
+          <span>
+            <strong>手动检查更新</strong>
+            <small>发现新版本后确认再下载并安装</small>
+          </span>
+          <button onClick={() => void handleManualUpdateCheck()}>
+            检查
+          </button>
+        </div>
+</section>
+<section className="settings-section" hidden={settingsSection !== 'history'} aria-labelledby="settings-history-title"><h2 id="settings-history-title" className="settings-section-title">记录规则</h2>
+<label className="setting-row">
+          <span className="setting-icon"><Power size={18} /></span>
+          <span>
+            <strong>记录剪贴板</strong>
+            <small>关闭后不会写入新的历史记录</small>
+          </span>
+          <input
+            type="checkbox"
+            checked={settings.recording_enabled}
+            onChange={(event) =>
+              void saveSettings(updateSettingValue(settings, 'recording_enabled', event.target.checked))
+            }
+          />
+        </label>
+<label className="setting-row">
           <span className="setting-icon"><Database size={18} /></span>
           <span>
             <strong>最大历史条数</strong>
@@ -509,8 +575,7 @@ export default function SettingsView({
             <option value="50000">50,000</option>
           </select>
         </label>
-
-        <label className="setting-row">
+<label className="setting-row">
           <span className="setting-icon"><Shield size={18} /></span>
           <span>
             <strong>最长保存时间</strong>
@@ -528,8 +593,19 @@ export default function SettingsView({
             <option value="0">永久</option>
           </select>
         </label>
-
-        <div className="setting-row shortcut-setting">
+<div className="setting-row danger-setting">
+          <span className="setting-icon"><Trash2 size={18} /></span>
+          <span>
+            <strong>清空历史</strong>
+            <small>删除历史记录和未引用 blob 文件</small>
+          </span>
+          <button className="danger-button" onClick={() => void handleClearHistory()}>
+            清空
+          </button>
+        </div>
+</section>
+<section className="settings-section" hidden={settingsSection !== 'shortcuts'} aria-labelledby="settings-shortcuts-title"><h2 id="settings-shortcuts-title" className="settings-section-title">快捷键</h2>
+<div className="setting-row shortcut-setting">
           <span className="setting-icon"><Keyboard size={18} /></span>
           <span>
             <strong>全局快捷键</strong>
@@ -559,51 +635,40 @@ export default function SettingsView({
             )}
           </div>
         </div>
-
-        <label className="setting-row">
-          <span className="setting-icon"><Power size={18} /></span>
+<div className="setting-row shortcut-help">
+          <span className="setting-icon"><Keyboard size={18} /></span>
           <span>
-            <strong>开机启动</strong>
-            <small>登录 Windows 后自动启动后台监听</small>
+            <strong>选择并粘贴</strong>
+            <small>在历史列表中选择条目后按下</small>
           </span>
-          <input
-            type="checkbox"
-            checked={settings.autostart_enabled}
-            onChange={(event) =>
-              void saveSettings(updateSettingValue(settings, 'autostart_enabled', event.target.checked))
-            }
-          />
-        </label>
-
-        <label className="setting-row">
-          <span className="setting-icon"><Download size={18} /></span>
-          <span>
-            <strong>自动检查更新</strong>
-            <small>每天第一次启动时检查 GitHub Release 更新</small>
-          </span>
-          <input
-            type="checkbox"
-            checked={settings.auto_update_enabled}
-            onChange={(event) =>
-              void saveSettings(updateSettingValue(settings, 'auto_update_enabled', event.target.checked))
-            }
-          />
-        </label>
-
-        <div className="setting-row">
-          <span className="setting-icon"><Download size={18} /></span>
-          <span>
-            <strong>手动检查更新</strong>
-            <small>发现新版本后确认再下载并安装</small>
-          </span>
-          <button onClick={() => void handleManualUpdateCheck()}>
-            检查
-          </button>
+          <div className="shortcut-display">
+            <kbd>Enter</kbd>
+          </div>
         </div>
-
-        <div className="setting-section-divider">备份管理</div>
-
-        <div className="setting-row">
+<div className="setting-row shortcut-help">
+          <span className="setting-icon"><Keyboard size={18} /></span>
+          <span>
+            <strong>隐藏窗口</strong>
+            <small>关闭剪贴板面板返回工作区</small>
+          </span>
+          <div className="shortcut-display">
+            <kbd>ESC</kbd>
+          </div>
+        </div>
+<div className="setting-row shortcut-help">
+          <span className="setting-icon"><Keyboard size={18} /></span>
+          <span>
+            <strong>上下导航</strong>
+            <small>在历史列表中移动选择</small>
+          </span>
+          <div className="shortcut-display">
+            <kbd>↑</kbd>
+            <kbd>↓</kbd>
+          </div>
+        </div>
+</section>
+<section className="settings-section" hidden={settingsSection !== 'storage'} aria-labelledby="settings-storage-title"><h2 id="settings-storage-title" className="settings-section-title">备份与存储</h2>
+<div className="setting-row">
           <span className="setting-icon"><Download size={18} /></span>
           <span>
             <strong>导出备份</strong>
@@ -614,8 +679,7 @@ export default function SettingsView({
             导出
           </button>
         </div>
-
-        <div className="setting-row">
+<div className="setting-row">
           <span className="setting-icon"><Upload size={18} /></span>
           <span>
             <strong>导入备份</strong>
@@ -640,21 +704,7 @@ export default function SettingsView({
             )}
           </div>
         </div>
-
-        <div className="setting-row danger-setting">
-          <span className="setting-icon"><Trash2 size={18} /></span>
-          <span>
-            <strong>清空历史</strong>
-            <small>删除历史记录和未引用 blob 文件</small>
-          </span>
-          <button className="danger-button" onClick={() => void handleClearHistory()}>
-            清空
-          </button>
-        </div>
-
-        <div className="setting-section-divider">存储设置</div>
-
-        <div className="setting-row">
+<div className="setting-row">
           <span className="setting-icon"><Database size={18} /></span>
           <span>
             <strong>数据目录</strong>
@@ -676,8 +726,7 @@ export default function SettingsView({
             )}
           </div>
         </div>
-
-        <div className="setting-row">
+<div className="setting-row">
           <span className="setting-icon"><FileText size={18} /></span>
           <span>
             <strong>日志目录</strong>
@@ -699,84 +748,31 @@ export default function SettingsView({
             )}
           </div>
         </div>
-
-        <div className="setting-section-divider">诊断信息</div>
-
-        <div className="setting-row">
+</section>
+<section className="settings-section" hidden={settingsSection !== 'about'} aria-labelledby="settings-about-title"><h2 id="settings-about-title" className="settings-section-title">诊断与关于</h2>
+<div className="setting-row">
           <span className="setting-icon"><FileText size={18} /></span>
           <span>
             <strong>运行日志</strong>
             <small title={diagnostics?.log_path ?? undefined}>{diagnostics?.log_path ?? 'Tauri 后端可用后显示日志路径'}</small>
           </span>
         </div>
-
-        <div className="setting-row">
+<div className="setting-row">
           <span className="setting-icon"><Database size={18} /></span>
           <span>
             <strong>数据目录</strong>
             <small title={diagnostics?.app_data_dir ?? undefined}>{diagnostics?.app_data_dir ?? 'Tauri 后端可用后显示数据目录'}</small>
           </span>
         </div>
-
-        <div className="setting-section-divider">快捷键</div>
-
-        <div className="setting-row shortcut-help">
-          <span className="setting-icon"><Keyboard size={18} /></span>
-          <span>
-            <strong>全局快捷键</strong>
-            <small>在任意应用中唤出剪贴板面板</small>
-          </span>
-          <div className="shortcut-display">
-            <kbd>Ctrl</kbd>
-            <kbd>Shift</kbd>
-            <kbd>V</kbd>
-          </div>
-        </div>
-
-        <div className="setting-row shortcut-help">
-          <span className="setting-icon"><Keyboard size={18} /></span>
-          <span>
-            <strong>选择并粘贴</strong>
-            <small>在历史列表中选择条目后按下</small>
-          </span>
-          <div className="shortcut-display">
-            <kbd>Enter</kbd>
-          </div>
-        </div>
-
-        <div className="setting-row shortcut-help">
-          <span className="setting-icon"><Keyboard size={18} /></span>
-          <span>
-            <strong>隐藏窗口</strong>
-            <small>关闭剪贴板面板返回工作区</small>
-          </span>
-          <div className="shortcut-display">
-            <kbd>ESC</kbd>
-          </div>
-        </div>
-
-        <div className="setting-row shortcut-help">
-          <span className="setting-icon"><Keyboard size={18} /></span>
-          <span>
-            <strong>上下导航</strong>
-            <small>在历史列表中移动选择</small>
-          </span>
-          <div className="shortcut-display">
-            <kbd>↑</kbd>
-            <kbd>↓</kbd>
-          </div>
-        </div>
-
-        <div className="setting-section-divider">关于</div>
-
-        <div className="setting-row">
+<div className="setting-row">
           <span className="setting-icon"><Shield size={18} /></span>
           <span>
             <strong>版本</strong>
             <small>{appVersion || '加载中...'}</small>
           </span>
         </div>
-      </section>
+</section>
+      </fieldset>
     </main>
   );
 }

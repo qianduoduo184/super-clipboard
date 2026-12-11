@@ -42,5 +42,8 @@ jobs:
       - name: Run frontend checks
         run: npm run ci:frontend
 
+      - name: Run UI regression checks
+        run: npm run test:ui
+
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml

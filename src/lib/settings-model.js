@@ -1,3 +1,5 @@
+let removeSystemThemeListener;
+
 export function createDefaultSettings() {
   return {
     recording_enabled: true,
@@ -14,7 +16,7 @@ export function createDefaultSettings() {
     },
     custom_data_dir: null,
     custom_log_dir: null,
-    file_search: { everything_path: null, recent_dirs: [], sort: 'modified_desc', preview_enabled: true },
+    file_search: { everything_path: null, recent_dirs: [], sort: 'modified_desc', preview_enabled: true, compact_results: true },
   };
 }
 
@@ -26,9 +28,23 @@ export function mergeSettings(settings) {
 }
 
 export function applyThemeMode(themeMode) {
-  const normalizedTheme = themeMode === 'dark' ? 'dark' : 'light';
-  document.documentElement.dataset.theme = normalizedTheme;
-  return normalizedTheme;
+  removeSystemThemeListener?.();
+  removeSystemThemeListener = undefined;
+  const media = themeMode === 'system' && typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+    ? window.matchMedia('(prefers-color-scheme: dark)')
+    : null;
+  const updateTheme = () => {
+    const resolvedTheme = themeMode === 'dark' || (themeMode === 'system' && media?.matches) ? 'dark' : 'light';
+    document.documentElement.dataset.theme = resolvedTheme;
+    document.documentElement.style.colorScheme = resolvedTheme;
+    return resolvedTheme;
+  };
+  const resolvedTheme = updateTheme();
+  if (media) {
+    media.addEventListener('change', updateTheme);
+    removeSystemThemeListener = () => media.removeEventListener('change', updateTheme);
+  }
+  return resolvedTheme;
 }
 
 export function formatShortcutFromEvent(event) {
@@ -79,6 +95,14 @@ export function getErrorMessage(error, fallback) {
     return error.message;
   }
   return fallback;
+}
+
+export function settingsStatusTone(message) {
+  if (/失败|无法|错误|异常/.test(message)) return 'error';
+  if (/未连接|后端不可用|仅.*生效/.test(message)) return 'warning';
+  if (/正在|将在/.test(message)) return 'pending';
+  if (/已保存|已更新|载入|成功|已导出|已更改|已清空|最新版本|已安装/.test(message)) return 'success';
+  return 'neutral';
 }
 
 export function shouldClearHistory(confirmed) {

@@ -9,7 +9,7 @@ export type AppSettings = {
   global_shortcut: string;
   autostart_enabled: boolean;
   preview_enabled: boolean;
-  theme_mode: 'light' | 'dark';
+  theme_mode: 'light' | 'dark' | 'system';
   auto_update_enabled: boolean;
   last_update_check_date: string | null;
   nav_filters_config: NavFiltersConfig;
@@ -29,6 +29,7 @@ export function updateSettingValue<K extends keyof AppSettings>(
 ): AppSettings;
 
 export function getErrorMessage(error: unknown, fallback: string): string;
+export function settingsStatusTone(message: string): 'error' | 'warning' | 'pending' | 'success' | 'neutral';
 
 export function shouldClearHistory(confirmed: boolean): boolean;
 

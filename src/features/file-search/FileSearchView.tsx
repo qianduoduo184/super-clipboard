@@ -2,12 +2,13 @@ import {lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent
 import {convertFileSrc, isTauri} from '@tauri-apps/api/core';
 import {getCurrentWindow} from '@tauri-apps/api/window';
 import {Clipboard, Copy, ExternalLink, FileArchive, FileText, Folder, FolderOpen, Image, RefreshCw, Search, Settings, X} from 'lucide-react';
-import {FILE_CATEGORIES, currentFileResponse, defaultFileSearchSettings, filePageOffset, fileSize, rememberDirectory} from '../../lib/file-search-model';
+import {FILE_CATEGORIES, currentFileResponse, defaultFileSearchSettings, filePageOffset, fileRowHeight, fileSize, rememberDirectory} from '../../lib/file-search-model';
 import {getErrorMessage} from '../../lib/settings-model';
 import {calculateVirtualWindow} from '../../lib/history-ui';
 import {cancelFileSearch, copyFileSearchPath, getFilePreview, getFileSearchDetail, getFileSearchStatus, getSettings, openFileSearchResult, openEverythingDownload, searchFiles, selectDirectory, selectEverythingExecutable, startFileSearchEngine, updateFileSearchSettings} from './api';
 import type {EngineStatus, FileCategory, FilePreview, FileResult, FileSearchPage, FileSearchSettings, FileSort} from './types';
 const PdfPreview = lazy(() => import('./PdfPreview'));
+import ImagePreview from '../../components/ImagePreview';
 
 let requestSerial = 0;
 const SORTS: {key: FileSort; label: string}[] = [
@@ -50,16 +51,19 @@ function PreviewPane({file, enabled, report}: {file: FileResult | null; enabled:
   const mediaUrl = preview?.mediaToken ? convertFileSrc(preview.mediaToken, 'file-preview') : null;
   async function open(operation: 'open' | 'reveal') {try {await openFileSearchResult(file!.token, operation);} catch(e) {report(getErrorMessage(e, '文件操作失败'));}}
   return <aside className="file-detail">
+    <div className="file-detail-summary">
     <header className="file-detail-header"><FileIcon file={info} /><h2>{info.name}</h2></header>
-    <dl className="file-metadata">
+    <p className="file-summary-meta">{info.isDirectory ? '文件夹' : fileSize(info.size)} · {date(info.modifiedAt)}</p>
+    <details className="file-information"><summary>文件信息与完整路径</summary><dl className="file-metadata">
       <dt>类型</dt><dd>{info.isDirectory ? '文件夹' : info.extension ? info.extension.toUpperCase() : '文件'}</dd>
       <dt>大小</dt><dd>{info.isDirectory ? '—' : fileSize(info.size)}</dd>
       <dt>修改时间</dt><dd>{date(info.modifiedAt)}</dd>
       <dt>创建时间</dt><dd>{date(info.createdAt)}</dd>
       <dt>完整路径</dt><dd title={info.fullPath}>{info.fullPath}</dd>
-    </dl>
+    </dl></details>
     <div className="file-detail-actions"><button onClick={() => void open('open')}><ExternalLink size={14} />打开</button><button onClick={() => void open('reveal')}><FolderOpen size={14} />定位</button>
-      <button title="复制完整路径" onClick={() => void copyFileSearchPath(file.token).then(() => report('完整路径已复制')).catch(e => report(getErrorMessage(e, '复制失败')))}><Copy size={14} />路径</button></div>
+      <button title="复制完整路径" onClick={() => void copyFileSearchPath(file.token).then(() => report('完整路径已复制')).catch(e => report(getErrorMessage(e, '复制失败')))}><Copy size={14} />复制路径</button></div>
+    </div>
     <div className="file-preview-body">
       {!enabled && <p className="file-hint">文件预览已关闭</p>}
       {loading && <p role="status" className="file-hint">正在读取内容…</p>}
@@ -67,7 +71,7 @@ function PreviewPane({file, enabled, report}: {file: FileResult | null; enabled:
       {preview?.message && <p className="file-hint">{preview.message}</p>}
       {preview?.truncated && <p className="file-hint">内容较大，当前显示有限预览。</p>}
       {preview?.kind === 'text' && <pre className="file-text">{preview.text || '文件没有可显示的正文'}</pre>}
-      {preview?.kind === 'image' && mediaUrl && <ZoomableImage url={mediaUrl} />}
+      {preview?.kind === 'image' && mediaUrl && <ImagePreview url={mediaUrl} title={info.name} />}
       {preview?.kind === 'pdf' && mediaUrl && <Suspense fallback={<p className="file-hint">正在加载 PDF 预览…</p>}><PdfPreview url={mediaUrl} /></Suspense>}
       {preview?.kind === 'slides' && <><div className="file-preview-controls"><button disabled={slide === 0} onClick={() => setSlide(s => s - 1)}>上一张</button><span>{preview.slide + 1} / {preview.slideCount}</span><button disabled={slide + 1 >= preview.slideCount} onClick={() => setSlide(s => s + 1)}>下一张</button></div><pre className="file-text">{preview.text || '此幻灯片没有可显示的文字'}</pre></>}
       {preview?.kind === 'table' && <>
@@ -78,12 +82,6 @@ function PreviewPane({file, enabled, report}: {file: FileResult | null; enabled:
     </div>
   </aside>;
 }
-function ZoomableImage({url}: {url: string}) {
-  const [zoom, setZoom] = useState(1); const [failed, setFailed] = useState(false);
-  useEffect(() => {setZoom(1); setFailed(false);}, [url]);
-  return <div className="file-image-preview"><div className="file-preview-controls"><button onClick={() => setZoom(z => Math.max(.25, z - .25))}>−</button><span>{Math.round(zoom * 100)}%</span><button onClick={() => setZoom(z => Math.min(3, z + .25))}>+</button></div>{failed ? <p className="file-error">图片无法读取，请用默认程序打开。</p> : <img src={url} alt="文件图片预览" style={{width: `${zoom * 100}%`, maxWidth: 'none'}} onError={() => setFailed(true)} />}</div>;
-}
-
 export default function FileSearchView({onBack, onSettings}: {onBack: () => void; onSettings: () => void}) {
   const [query, setQuery] = useState(''); const [debounced, setDebounced] = useState('');
   const [searchTick, setSearchTick] = useState(0);
@@ -99,7 +97,11 @@ export default function FileSearchView({onBack, onSettings}: {onBack: () => void
   const alive = useRef(true); const expected = useRef(0); const optionsRef = useRef(options);
   const cache = useRef(new Map<string, {page: FileSearchPage; time: number}>());
   const saving = useRef(Promise.resolve()); const list = useRef<HTMLDivElement>(null);
-  const virtual = useMemo(() => calculateVirtualWindow({itemCount: page?.items.length ?? 0, scrollTop, itemHeight: 84, viewportHeight, overscan: 2}), [page?.items.length, scrollTop, viewportHeight]);
+  const grid = useRef<HTMLElement>(null);
+  const [previewRatio, setPreviewRatio] = useState(0.52);
+  const [dividing, setDividing] = useState(false);
+  const rowHeight = fileRowHeight(options.compact_results);
+  const virtual = useMemo(() => calculateVirtualWindow({itemCount: page?.items.length ?? 0, scrollTop, itemHeight: rowHeight, viewportHeight, overscan: 2}), [page?.items.length, scrollTop, viewportHeight, rowHeight]);
   useEffect(() => {
     if (!list.current) return;
     const target = list.current; const observer = new ResizeObserver(() => setViewportHeight(target.clientHeight));
@@ -162,13 +164,14 @@ export default function FileSearchView({onBack, onSettings}: {onBack: () => void
   function keyboard(event: KeyboardEvent<HTMLElement>) {
     if (event.key === 'Escape') {event.preventDefault(); if (menu) setMenu(null); else if (query) changeQuery(''); else if (isTauri()) void getCurrentWindow().hide().catch(() => {}); return;}
     const tag = (event.target as HTMLElement).tagName;
+    if ((event.target as HTMLElement).closest('details, [role="separator"]')) return;
     if (tag === 'BUTTON' && !(event.target as HTMLElement).classList.contains('file-result')) return;
     if (tag === 'INPUT' && (event.target as HTMLInputElement).type === 'checkbox') return;
     if (tag === 'SELECT' || (tag === 'INPUT' && (event.target as HTMLInputElement).type === 'number')) return;
     if (event.key === 'Enter' && selected) {event.preventDefault(); void operate(selected, 'open');}
     if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && page?.items.length) {
       event.preventDefault(); const index = page.items.findIndex(f => f.token === selected?.token); const next = Math.max(0, Math.min(page.items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
-      setSelected(page.items[next]); if (list.current) {const y = next * 84; if (y < list.current.scrollTop) list.current.scrollTop = y; else if (y + 84 > list.current.scrollTop + viewportHeight) list.current.scrollTop = y + 84 - viewportHeight; setScrollTop(list.current.scrollTop);}
+      setSelected(page.items[next]); if (list.current) {const y = next * rowHeight; if (y < list.current.scrollTop) list.current.scrollTop = y; else if (y + rowHeight > list.current.scrollTop + viewportHeight) list.current.scrollTop = y + rowHeight - viewportHeight; setScrollTop(list.current.scrollTop);}
     }
   }
   return <main className="app-shell file-search-shell" onKeyDown={keyboard} onClick={() => setMenu(null)}>
@@ -180,14 +183,19 @@ export default function FileSearchView({onBack, onSettings}: {onBack: () => void
       {engine?.exePath && <button disabled={starting} onClick={() => void startEngine()}>{starting ? '正在启动…' : '启动 Everything'}</button>}
       <button onClick={() => void chooseEngine()}>选择 Everything.exe</button><button onClick={() => void refreshEngine()}>重新检测</button><button onClick={() => {if (isTauri()) void openEverythingDownload().catch(e => setMessage(getErrorMessage(e, '无法打开下载页面'))); else window.open('https://www.voidtools.com/downloads/', '_blank', 'noopener,noreferrer');}}>官方下载</button>
     </div><p className="file-hint">文件搜索复用已安装的 Everything。前端预览模式无法查询本机索引。</p></section> : <>
-      <section className="file-search-grid"><nav className="file-categories" aria-label="文件类型">{FILE_CATEGORIES.map(item => <button key={item.key} className={category === item.key ? 'active' : ''} aria-pressed={category === item.key} onClick={() => {setCategory(item.key); setOffset(0);}}>{item.label}</button>)}</nav>
-        <div className="file-results" ref={list} role="listbox" aria-label="文件搜索结果" aria-busy={loading} onScroll={e => setScrollTop(e.currentTarget.scrollTop)}>
+      <section ref={grid} className={`file-search-grid ${options.preview_enabled ? '' : 'no-preview'}`} style={{gridTemplateColumns: options.preview_enabled ? `var(--file-category-width) minmax(220px, ${1 - previewRatio}fr) 6px minmax(260px, ${previewRatio}fr)` : 'var(--file-category-width) minmax(0, 1fr)'}}><nav className="file-categories" aria-label="文件类型">{FILE_CATEGORIES.map(item => <button key={item.key} className={category === item.key ? 'active' : ''} aria-pressed={category === item.key} onClick={() => {setCategory(item.key); setOffset(0);}}>{item.label}</button>)}</nav>
+        <div className="file-results-panel"><header className="file-results-toolbar"><select aria-label="文件排序" value={options.sort} onChange={e => {save({...optionsRef.current, sort: e.target.value as FileSort}); setOffset(0);}}>{SORTS.map(sort => <option key={sort.key} value={sort.key}>{sort.label}</option>)}</select><label title="减少行高，显示更多文件"><input type="checkbox" checked={options.compact_results} onChange={e => {save({...optionsRef.current, compact_results: e.target.checked}); if (list.current) list.current.scrollTop = 0; setScrollTop(0);}} />紧凑列表</label></header><div className="file-results" ref={list} role="listbox" aria-label="文件搜索结果" aria-busy={loading} onScroll={e => setScrollTop(e.currentTarget.scrollTop)}>
           {loading && <p className="file-hint" role="status">正在搜索…</p>}
           {!loading && !page?.items.length && <p className="file-hint">{message}</p>}
-          <div style={{height: (page?.items.length ?? 0) * 84, position: 'relative'}}><div style={{transform: `translateY(${virtual.offsetTop}px)`}}>{page?.items.slice(virtual.startIndex, virtual.endIndex).map(file => <button key={file.token} role="option" aria-selected={selected?.token === file.token} className={`file-result ${selected?.token === file.token ? 'selected' : ''}`} onClick={() => setSelected(file)} onDoubleClick={() => void operate(file, 'open')} onContextMenu={e => {e.preventDefault(); setSelected(file); setMenu({x: Math.min(e.clientX, window.innerWidth - 190), y: Math.min(e.clientY, window.innerHeight - 150), file});}}>
+          <div style={{height: (page?.items.length ?? 0) * rowHeight, position: 'relative'}}><div style={{transform: `translateY(${virtual.offsetTop}px)`}}>{page?.items.slice(virtual.startIndex, virtual.endIndex).map(file => <button key={file.token} role="option" aria-selected={selected?.token === file.token} style={{height: rowHeight}} className={`file-result ${options.compact_results ? 'compact' : ''} ${selected?.token === file.token ? 'selected' : ''}`} onClick={() => setSelected(file)} onDoubleClick={() => void operate(file, 'open')} onContextMenu={e => {e.preventDefault(); setSelected(file); setMenu({x: Math.min(e.clientX, window.innerWidth - 190), y: Math.min(e.clientY, window.innerHeight - 150), file});}}>
             <span className="file-result-icon"><FileIcon file={file} /></span><span className="file-result-description"><strong>{file.name}</strong><small title={file.fullPath}>{file.fullPath}</small><small>{file.isDirectory ? '文件夹' : fileSize(file.size)} · {date(file.modifiedAt)}</small></span></button>)}
-          </div></div></div><PreviewPane key={selected?.token ?? 'empty'} file={selected} enabled={options.preview_enabled} report={setMessage} /></section>
-      <footer className="file-search-footer"><select aria-label="文件排序" value={options.sort} onChange={e => {save({...optionsRef.current, sort: e.target.value as FileSort}); setOffset(0);}}>{SORTS.map(sort => <option key={sort.key} value={sort.key}>{sort.label}</option>)}</select>
+          </div></div></div></div>{options.preview_enabled && <><div className={`resize-handle file-divider ${dividing ? 'resizing' : ''}`} role="separator" aria-label="调整文件预览宽度" aria-orientation="vertical" aria-valuemin={30} aria-valuemax={70} aria-valuenow={Math.round(previewRatio * 100)} tabIndex={0}
+            onPointerDown={event => {if (event.button !== 0) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); setDividing(true);}}
+            onPointerMove={event => {if (!event.currentTarget.hasPointerCapture(event.pointerId) || !grid.current) return; const rect = grid.current.getBoundingClientRect(); const categoryWidth = grid.current.querySelector('nav')?.getBoundingClientRect().width ?? 98; setPreviewRatio(Math.max(0.3, Math.min(0.7, (rect.right - event.clientX) / Math.max(1, rect.width - categoryWidth - 6))));}}
+            onPointerUp={event => {if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); setDividing(false);}}
+            onLostPointerCapture={() => setDividing(false)}
+            onKeyDown={event => {if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); setPreviewRatio(value => event.key === 'Home' ? 0.3 : event.key === 'End' ? 0.7 : Math.max(0.3, Math.min(0.7, value + (event.key === 'ArrowLeft' ? 0.05 : -0.05))));}} /><PreviewPane key={selected?.token ?? 'empty'} file={selected} enabled report={setMessage} /></>}</section>
+      <footer className="file-search-footer">
         <label><input type="checkbox" checked={options.preview_enabled} onChange={e => save({...optionsRef.current, preview_enabled: e.target.checked})} />文件预览</label><span>共 {(page?.total ?? 0).toLocaleString()} 条</span>
         <div className="file-pagination"><button disabled={loading || offset === 0} onClick={() => setOffset(o => Math.max(0, o - 50))}>上一页</button><input type="number" min={1} max={Math.max(1, Math.ceil((page?.total ?? 0) / 50))} aria-label="结果页码" value={jump} onChange={e => setJump(e.target.value)} onKeyDown={e => {if (e.key === 'Enter') {e.stopPropagation(); setOffset(filePageOffset(jump, page?.total ?? 0));}}} onBlur={() => setOffset(filePageOffset(jump, page?.total ?? 0))} /><span>/ {Math.max(1, Math.ceil((page?.total ?? 0) / 50))}</span><button disabled={loading || page?.nextOffset == null} onClick={() => setOffset(page!.nextOffset!)}>下一页</button></div>
       </footer><p className="file-search-status" role="status">{message}{!engine.fastSorts.includes(options.sort) && ' · 当前排序未建立快速索引，可能较慢'}{page && page.effectiveSort !== options.sort && ` · 实际排序：${SORTS.find(s => s.key === page.effectiveSort)?.label}`}</p>

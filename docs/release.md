@@ -18,13 +18,14 @@ super-clipboard 使用 GitHub Actions 自动构建 Windows 成品并上传到 Gi
 4. 执行 `npm ci`。
 5. 计算下一个稳定版本并同步全部版本文件。
 6. 执行 `npm run ci:frontend`，包含前端测试和 TypeScript 类型检查。
-7. 执行 `cargo test --locked --manifest-path src-tauri/Cargo.toml`。
-8. 检查 updater signing Secret 是否存在。
-9. Secret 存在时，构建带签名的安装包和更新产物；无效密钥会导致构建失败。
-10. Secret 缺失时，临时关闭 `bundle.createUpdaterArtifacts`。
-11. 使用 `tauri-apps/tauri-action@v0` 构建 Tauri Windows 应用。
-12. 创建 GitHub Release，并上传 Tauri 生成的安装包。
-13. 将成功发布的版本号提交回 `main`。
+7. 执行 `npm run test:ui`，构建正式前端并验证四组窗口、主题及页面交互；需要 Chrome，GitHub Windows runner 使用预装的 Chrome。
+8. 执行 `cargo test --locked --manifest-path src-tauri/Cargo.toml`。
+9. 检查 updater signing Secret 是否存在。
+10. Secret 存在时，构建带签名的安装包和更新产物；无效密钥会导致构建失败。
+11. Secret 缺失时，临时关闭 `bundle.createUpdaterArtifacts`。
+12. 使用 `tauri-apps/tauri-action@v0` 构建 Tauri Windows 应用。
+13. 创建 GitHub Release，并上传 Tauri 生成的安装包。
+14. 将成功发布的版本号提交回 `main`。
 
 自动发版 tag 格式：
 

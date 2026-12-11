@@ -5,7 +5,9 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   Clipboard,
   Copy,
+  ClipboardPaste,
   FileText,
+  Eye,
   GripVertical,
   Heart,
   Image,
@@ -35,6 +37,7 @@ import {
 } from './lib/history-ui';
 import { applyThemeMode, getErrorMessage, mergeSettings, shouldCheckForUpdatesToday, toLocalDateString } from './lib/settings-model';
 import SettingsView from './features/settings/SettingsView';
+import ImagePreview from './components/ImagePreview';
 const FileSearchView = lazy(() => import('./features/file-search/FileSearchView'));
 import {
   advanceImageFallback,
@@ -830,6 +833,8 @@ export default function App() {
     }
 
     if (settingsOpen || visibleItems.length === 0) return;
+    const target = event.target as HTMLElement;
+    if (target.closest('button, [role="separator"]') || target.tagName === 'SELECT' || (target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'checkbox')) return;
     const ids = visibleItems.map((item) => item.id);
 
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -862,7 +867,8 @@ export default function App() {
     }
   }
 
-  function handleResizeStart() {
+  function handleResizeStart(event: React.MouseEvent<HTMLDivElement>) {
+    event.preventDefault();
     setIsResizing(true);
   }
 
@@ -873,8 +879,7 @@ export default function App() {
       const container = document.querySelector('.content-grid');
       if (!container) return;
       const rect = container.getBoundingClientRect();
-      const offsetX = event.clientX - rect.left;
-      const newWidth = Math.max(0.25, Math.min(0.75, offsetX / rect.width));
+      const newWidth = Math.max(0.25, Math.min(0.75, (rect.right - event.clientX) / rect.width));
       setPreviewPaneWidth(newWidth);
     }
 
@@ -1023,7 +1028,7 @@ export default function App() {
         <input
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索文本、文件名或来源"
+          placeholder="搜索剪贴板内容或文件名"
           aria-label="搜索剪贴板记录"
           autoFocus
         />
@@ -1278,7 +1283,7 @@ export default function App() {
       <section
         className={previewEnabled ? 'content-grid' : 'content-grid no-preview'}
         style={previewEnabled ? {
-          gridTemplateColumns: `minmax(300px, ${(1 - previewPaneWidth) * 100}%) 4px minmax(360px, ${previewPaneWidth * 100}%)`
+          gridTemplateColumns: `minmax(300px, ${1 - previewPaneWidth}fr) 4px minmax(340px, ${previewPaneWidth}fr)`
         } : undefined}
       >
         <div
@@ -1294,8 +1299,14 @@ export default function App() {
             const isDraggingDisabled = false;
             const hasImageListPath = item.type === 'image' && Boolean(item.thumbnailPath ?? item.contentPath);
             return (
-            <button
+            <div
               key={item.id}
+              role="button"
+              tabIndex={0}
+              aria-label={`粘贴记录：${getVisualPreview(item)}`}
+              aria-current={selectedItem?.id === item.id ? 'true' : undefined}
+              onFocus={(event) => {if (event.target === event.currentTarget) setSelectedId(item.id);}}
+              onKeyDown={(event) => {if (event.target === event.currentTarget && event.key === ' ') {event.preventDefault(); event.currentTarget.click();}}}
               className={[
                 selectedIds.has(item.id)
                   ? 'history-item selected is-multi-selected'
@@ -1304,6 +1315,7 @@ export default function App() {
                     : 'history-item',
                 draggingId === item.id ? 'dragging' : '',
                 item.type === 'image' ? 'image-row' : '',
+                selectedItem?.id === item.id ? 'current-preview' : '',
               ].join(' ')}
               style={{ minHeight: `${itemHeight}px` }}
               draggable={!isDraggingDisabled}
@@ -1353,6 +1365,7 @@ export default function App() {
               <input
                 type="checkbox"
                 className="item-checkbox"
+                aria-label={`选择记录：${getVisualPreview(item)}`}
                 checked={selectedIds.has(item.id)}
                 onChange={(e) => {
                   e.stopPropagation();
@@ -1375,15 +1388,16 @@ export default function App() {
               </span>
               <span className="item-main">
                 <span className="item-preview">{getVisualPreview(item)}</span>
-                <span className="item-meta">
+                <span className="item-meta" title={[item.source, formatTime(item.updatedAt), item.size].filter(Boolean).join(' · ')}>
                   {[item.source, formatTime(item.updatedAt), item.size].filter(Boolean).join(' · ')}
                 </span>
               </span>
               <span className="item-indicators">
+                {previewEnabled && <button className="item-preview-button" aria-label={`预览记录：${getVisualPreview(item)}`} title="仅预览，不粘贴" onClick={(event) => {event.stopPropagation(); setSelectedId(item.id);}}><Eye size={15} /></button>}
                 {item.pinned ? <Pin className="pinned-icon" size={15} fill="currentColor" /> : null}
                 {item.favorite ? <Heart className="favorite" size={15} fill="currentColor" /> : null}
               </span>
-            </button>
+            </div>
           );
           })}
             </div>
@@ -1402,14 +1416,17 @@ export default function App() {
             <div
               className={`resize-handle ${isResizing ? 'resizing' : ''}`}
               onMouseDown={handleResizeStart}
+              role="separator" aria-label="调整剪贴板预览宽度" aria-orientation="vertical" aria-valuemin={25} aria-valuemax={75} aria-valuenow={Math.round(previewPaneWidth * 100)} tabIndex={0}
+              onKeyDown={event => {if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); setPreviewPaneWidth(value => event.key === 'Home' ? 0.25 : event.key === 'End' ? 0.75 : Math.max(0.25, Math.min(0.75, value + (event.key === 'ArrowLeft' ? 0.05 : -0.05))));}}
             />
             <aside className="detail-pane">
             {selectedItem ? (
               <>
                 <div className="detail-header">
                   <div className="detail-heading">
-                    <span className="detail-overline">当前记录</span>
+                <span className="detail-overline">当前预览 · {getTypeLabel(selectedItem.type)}</span>
                     <strong>内容详情</strong>
+                    <span className="detail-record-name" title={getVisualPreview(selectedItem)}>{getVisualPreview(selectedItem)}</span>
                   </div>
                   <div className="detail-header-meta">
                     <span className="detail-type">{getTypeLabel(selectedItem.type)}</span>
@@ -1422,7 +1439,7 @@ export default function App() {
                 </div>
                 {selectedItem.type === 'image' && detailImagePath ? (
                   <div className="image-preview">
-                    <img src={convertFileSrc(detailImagePath)} alt="剪贴板图片预览" />
+                    <ImagePreview url={convertFileSrc(detailImagePath)} title={getVisualPreview(selectedItem)} />
                   </div>
                 ) : (
                   <pre
@@ -1434,24 +1451,21 @@ export default function App() {
                 )}
                 <div className="detail-actions">
                   <button className="primary-action" onClick={() => void pasteSelectedItem()}>
-                    <Pin size={16} />
+                    <ClipboardPaste size={16} />
                     粘贴
                   </button>
                   <button onClick={() => void copySelectedItem()}>
                     <Copy size={16} />
                     仅复制
                   </button>
-                  <button onClick={() => void togglePin(selectedItem.id)}>
+                  <button className="detail-tool" aria-label={selectedItem.pinned ? '取消置顶' : '置顶'} aria-pressed={selectedItem.pinned} title={selectedItem.pinned ? '取消置顶' : '置顶'} onClick={() => void togglePin(selectedItem.id)}>
                     <Pin size={16} />
-                    {selectedItem.pinned ? '取消置顶' : '置顶'}
                   </button>
-                  <button onClick={() => void toggleFavorite(selectedItem.id)}>
+                  <button className="detail-tool" aria-label={selectedItem.favorite ? '取消收藏' : '收藏'} aria-pressed={selectedItem.favorite} title={selectedItem.favorite ? '取消收藏' : '收藏'} onClick={() => void toggleFavorite(selectedItem.id)}>
                     <Heart size={16} />
-                    {selectedItem.favorite ? '取消收藏' : '收藏'}
                   </button>
-                  <button className="danger" onClick={() => void deleteItem(selectedItem.id)}>
+                  <button className="danger detail-tool" aria-label="删除当前记录" title="删除当前记录" onClick={() => void deleteItem(selectedItem.id)}>
                     <Trash2 size={16} />
-                    删除
                   </button>
                 </div>
               </>
