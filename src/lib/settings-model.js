@@ -14,6 +14,7 @@ export function createDefaultSettings() {
     },
     custom_data_dir: null,
     custom_log_dir: null,
+    file_search: { everything_path: null, recent_dirs: [], sort: 'modified_desc', preview_enabled: true },
   };
 }
 

@@ -1,0 +1,197 @@
+import {lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent} from 'react';
+import {convertFileSrc, isTauri} from '@tauri-apps/api/core';
+import {getCurrentWindow} from '@tauri-apps/api/window';
+import {Clipboard, Copy, ExternalLink, FileArchive, FileText, Folder, FolderOpen, Image, RefreshCw, Search, Settings, X} from 'lucide-react';
+import {FILE_CATEGORIES, currentFileResponse, defaultFileSearchSettings, filePageOffset, fileSize, rememberDirectory} from '../../lib/file-search-model';
+import {getErrorMessage} from '../../lib/settings-model';
+import {calculateVirtualWindow} from '../../lib/history-ui';
+import {cancelFileSearch, copyFileSearchPath, getFilePreview, getFileSearchDetail, getFileSearchStatus, getSettings, openFileSearchResult, openEverythingDownload, searchFiles, selectDirectory, selectEverythingExecutable, startFileSearchEngine, updateFileSearchSettings} from './api';
+import type {EngineStatus, FileCategory, FilePreview, FileResult, FileSearchPage, FileSearchSettings, FileSort} from './types';
+const PdfPreview = lazy(() => import('./PdfPreview'));
+
+let requestSerial = 0;
+const SORTS: {key: FileSort; label: string}[] = [
+  {key: 'modified_desc', label: '修改时间：最新优先'}, {key: 'modified_asc', label: '修改时间：最早优先'},
+  {key: 'name_asc', label: '名称：升序'}, {key: 'name_desc', label: '名称：降序'},
+  {key: 'path_asc', label: '路径：升序'}, {key: 'size_desc', label: '大小：最大优先'},
+];
+function FileIcon({file}: {file: FileResult}) {
+  if (file.isDirectory) return <Folder size={22} />;
+  if (/^(zip|rar|7z|gz|tar|tgz|bz2|xz)$/.test(file.extension)) return <FileArchive size={22} />;
+  if (/^(png|jpg|jpeg|bmp|gif|webp|svg|ico)$/.test(file.extension)) return <Image size={22} />;
+  return <FileText size={22} />;
+}
+function date(value: number | null) {return value == null ? '未知' : new Date(value).toLocaleString();}
+
+function PreviewPane({file, enabled, report}: {file: FileResult | null; enabled: boolean; report: (message: string) => void}) {
+  const [detail, setDetail] = useState<FileResult | null>(null);
+  const [preview, setPreview] = useState<FilePreview | null>(null);
+  const [sheet, setSheet] = useState<string | null>(null);
+  const [slide, setSlide] = useState(0);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    let ignore = false; setDetail(file); setSheet(null); setSlide(0); setPreview(null); setError('');
+    if (file) void getFileSearchDetail(file.token).then(value => {if (!ignore) setDetail(value);}).catch(e => {if (!ignore) setError(getErrorMessage(e, '文件无法访问'));});
+    return () => {ignore = true;};
+  }, [file?.token]);
+  useEffect(() => {
+    let ignore = false;
+    if (!file || !enabled) {setPreview(null); setLoading(false); return;}
+    const id = ++requestSerial; setPreview(null); setLoading(true); setError('');
+    void getFilePreview({token: file.token, requestId: id, sheet, slide}).then(value => {
+      if (!ignore && currentFileResponse(id, value)) setPreview(value);
+    }).catch(e => {if (!ignore && !String(e).includes('PREVIEW_SUPERSEDED')) setError(getErrorMessage(e, '文件无法预览'));})
+      .finally(() => {if (!ignore) setLoading(false);});
+    return () => {ignore = true;};
+  }, [file?.token, enabled, sheet, slide]);
+  if (!file) return <aside className="file-detail file-detail-empty"><FileText size={42} /><p>选择文件查看信息与预览</p></aside>;
+  const info = detail ?? file;
+  const mediaUrl = preview?.mediaToken ? convertFileSrc(preview.mediaToken, 'file-preview') : null;
+  async function open(operation: 'open' | 'reveal') {try {await openFileSearchResult(file!.token, operation);} catch(e) {report(getErrorMessage(e, '文件操作失败'));}}
+  return <aside className="file-detail">
+    <header className="file-detail-header"><FileIcon file={info} /><h2>{info.name}</h2></header>
+    <dl className="file-metadata">
+      <dt>类型</dt><dd>{info.isDirectory ? '文件夹' : info.extension ? info.extension.toUpperCase() : '文件'}</dd>
+      <dt>大小</dt><dd>{info.isDirectory ? '—' : fileSize(info.size)}</dd>
+      <dt>修改时间</dt><dd>{date(info.modifiedAt)}</dd>
+      <dt>创建时间</dt><dd>{date(info.createdAt)}</dd>
+      <dt>完整路径</dt><dd title={info.fullPath}>{info.fullPath}</dd>
+    </dl>
+    <div className="file-detail-actions"><button onClick={() => void open('open')}><ExternalLink size={14} />打开</button><button onClick={() => void open('reveal')}><FolderOpen size={14} />定位</button>
+      <button title="复制完整路径" onClick={() => void copyFileSearchPath(file.token).then(() => report('完整路径已复制')).catch(e => report(getErrorMessage(e, '复制失败')))}><Copy size={14} />路径</button></div>
+    <div className="file-preview-body">
+      {!enabled && <p className="file-hint">文件预览已关闭</p>}
+      {loading && <p role="status" className="file-hint">正在读取内容…</p>}
+      {error && <p role="alert" className="file-error">{error}</p>}
+      {preview?.message && <p className="file-hint">{preview.message}</p>}
+      {preview?.truncated && <p className="file-hint">内容较大，当前显示有限预览。</p>}
+      {preview?.kind === 'text' && <pre className="file-text">{preview.text || '文件没有可显示的正文'}</pre>}
+      {preview?.kind === 'image' && mediaUrl && <ZoomableImage url={mediaUrl} />}
+      {preview?.kind === 'pdf' && mediaUrl && <Suspense fallback={<p className="file-hint">正在加载 PDF 预览…</p>}><PdfPreview url={mediaUrl} /></Suspense>}
+      {preview?.kind === 'slides' && <><div className="file-preview-controls"><button disabled={slide === 0} onClick={() => setSlide(s => s - 1)}>上一张</button><span>{preview.slide + 1} / {preview.slideCount}</span><button disabled={slide + 1 >= preview.slideCount} onClick={() => setSlide(s => s + 1)}>下一张</button></div><pre className="file-text">{preview.text || '此幻灯片没有可显示的文字'}</pre></>}
+      {preview?.kind === 'table' && <>
+        {preview.sheets.length > 0 && <select className="file-sheet-select" aria-label="工作表" value={sheet ?? preview.sheet ?? ''} onChange={e => setSheet(e.target.value)}>{preview.sheets.map(name => <option key={name}>{name}</option>)}</select>}
+        <div className="file-table-wrap"><table className="file-table"><tbody>{preview.rows.map((row, index) => <tr key={index}><th>{index + 1}</th>{row.map((cell, column) => <td key={column} title={cell}>{cell}</td>)}</tr>)}</tbody></table>{preview.rows.length === 0 && <p className="file-hint">工作表没有可显示的数据</p>}</div>
+      </>}
+      {preview?.kind === 'archive' && <ul className="file-archive-list">{preview.entries.map((entry, index) => <li key={index}><span>{entry.isDirectory ? '📁 ' : ''}{entry.name}</span><small>{entry.isDirectory ? '—' : fileSize(entry.size)}</small></li>)}</ul>}
+    </div>
+  </aside>;
+}
+function ZoomableImage({url}: {url: string}) {
+  const [zoom, setZoom] = useState(1); const [failed, setFailed] = useState(false);
+  useEffect(() => {setZoom(1); setFailed(false);}, [url]);
+  return <div className="file-image-preview"><div className="file-preview-controls"><button onClick={() => setZoom(z => Math.max(.25, z - .25))}>−</button><span>{Math.round(zoom * 100)}%</span><button onClick={() => setZoom(z => Math.min(3, z + .25))}>+</button></div>{failed ? <p className="file-error">图片无法读取，请用默认程序打开。</p> : <img src={url} alt="文件图片预览" style={{width: `${zoom * 100}%`, maxWidth: 'none'}} onError={() => setFailed(true)} />}</div>;
+}
+
+export default function FileSearchView({onBack, onSettings}: {onBack: () => void; onSettings: () => void}) {
+  const [query, setQuery] = useState(''); const [debounced, setDebounced] = useState('');
+  const [searchTick, setSearchTick] = useState(0);
+  const [rootPath, setRootPath] = useState<string | null>(null); const [category, setCategory] = useState<FileCategory>('all');
+  const [options, setOptions] = useState<FileSearchSettings>(defaultFileSearchSettings);
+  const [engine, setEngine] = useState<EngineStatus | null>(null); const [initialized, setInitialized] = useState(false);
+  const [offset, setOffset] = useState(0); const [page, setPage] = useState<FileSearchPage | null>(null);
+  const [selected, setSelected] = useState<FileResult | null>(null); const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState('正在连接本机文件搜索'); const [revision, setRevision] = useState(0);
+  const [jump, setJump] = useState('1'); const [starting, setStarting] = useState(false);
+  const [menu, setMenu] = useState<{x: number; y: number; file: FileResult} | null>(null);
+  const [scrollTop, setScrollTop] = useState(0); const [viewportHeight, setViewportHeight] = useState(380);
+  const alive = useRef(true); const expected = useRef(0); const optionsRef = useRef(options);
+  const cache = useRef(new Map<string, {page: FileSearchPage; time: number}>());
+  const saving = useRef(Promise.resolve()); const list = useRef<HTMLDivElement>(null);
+  const virtual = useMemo(() => calculateVirtualWindow({itemCount: page?.items.length ?? 0, scrollTop, itemHeight: 84, viewportHeight, overscan: 2}), [page?.items.length, scrollTop, viewportHeight]);
+  useEffect(() => {
+    if (!list.current) return;
+    const target = list.current; const observer = new ResizeObserver(() => setViewportHeight(target.clientHeight));
+    observer.observe(target); return () => observer.disconnect();
+  }, [engine?.state]);
+  const save = (next: FileSearchSettings) => {
+    optionsRef.current = next; setOptions(next);
+    saving.current = saving.current.catch(() => {}).then(async () => {await updateFileSearchSettings(next);}).catch(e => {if (alive.current) setMessage(getErrorMessage(e, '文件搜索设置保存失败'));});
+  };
+  useEffect(() => {
+    alive.current = true;
+    if (!isTauri()) {setMessage('文件搜索需要 Windows 桌面版，请运行完整应用。'); return () => {alive.current = false;};}
+    void (async () => {
+      try {
+        const settings = await getSettings(); const status = await getFileSearchStatus();
+        if (!alive.current) return;
+        const next = {...defaultFileSearchSettings(), ...settings.file_search};
+        if (next.sort === 'modified_desc' && !status.fastSorts.includes('modified_desc')) next.sort = 'name_asc';
+        optionsRef.current = next; setOptions(next); setEngine(status); setMessage(status.message); setInitialized(true);
+      } catch(e) {if (alive.current) setMessage(getErrorMessage(e, '文件搜索需要 Windows 完整应用后端，请运行 npm run tauri dev'));}
+    })();
+    return () => {alive.current = false; expected.current = ++requestSerial; void cancelFileSearch().catch(() => {});};
+  }, []);
+  useEffect(() => {const timer = window.setTimeout(() => {setDebounced(query); setSearchTick(t => t + 1);}, 120); return () => window.clearTimeout(timer);}, [query]);
+  async function refreshEngine() {
+    try {const status = await getFileSearchStatus(); if (!alive.current) return; setEngine(status); setMessage(status.message); if (status.state === 'ready') {setInitialized(true); setStarting(false);}}
+    catch(e) {if (alive.current) setMessage(getErrorMessage(e, '连接失败'));}
+  }
+  useEffect(() => {
+    if (!starting && engine?.state !== 'loading') return;
+    const timer = window.setInterval(() => void refreshEngine(), 2000); const stop = window.setTimeout(() => {setStarting(false); window.clearInterval(timer);}, 30000);
+    return () => {window.clearInterval(timer); window.clearTimeout(stop);};
+  }, [starting, engine?.state]);
+  useEffect(() => {
+    if (!initialized || engine?.state !== 'ready') return;
+    let ignore = false; const id = ++requestSerial; expected.current = id;
+    setLoading(true); setPage(null); setSelected(null); setMenu(null); setMessage('正在搜索…');
+    const key = JSON.stringify([debounced, rootPath, category, options.sort, offset, revision]);
+    const existing = cache.current.get(key);
+    const apply = (value: FileSearchPage) => {
+      if (ignore || !currentFileResponse(expected.current, value)) return;
+      setPage(value); setSelected(value.items[0] ?? null); setLoading(false); setJump(String(Math.floor(offset / 50) + 1));
+      setMessage(value.total ? `${value.elapsedMs} ms · Everything 索引搜索` : '没有符合条件的文件');
+      if (list.current) list.current.scrollTop = 0; setScrollTop(0);
+    };
+    if (existing && Date.now() - existing.time < 60000) apply({...existing.page, requestId: id});
+    else void searchFiles({requestId: id, query: debounced, rootPath, category, sort: options.sort, offset, limit: 50}).then(value => {
+      if (ignore || !currentFileResponse(expected.current, value)) return;
+      cache.current.set(key, {page: value, time: Date.now()}); while (cache.current.size > 5) cache.current.delete(cache.current.keys().next().value!);
+      apply(value);
+    }).catch(e => {if (!ignore && expected.current === id) {setLoading(false); if (!String(e).includes('SEARCH_SUPERSEDED')) setMessage(getErrorMessage(e, '搜索失败'));}});
+    return () => {ignore = true;};
+  }, [initialized, engine?.state, debounced, searchTick, rootPath, category, options.sort, offset, revision]);
+  function changeQuery(value: string) {expected.current = ++requestSerial; setQuery(value); setOffset(0); setPage(null); setSelected(null); void cancelFileSearch().catch(() => {});}
+  function changeRoot(value: string | null) {setRootPath(value); setOffset(0); if (value) save({...optionsRef.current, recent_dirs: rememberDirectory(optionsRef.current.recent_dirs, value)});}
+  async function chooseRoot() {try {const value = await selectDirectory(); if (value && alive.current) changeRoot(value);} catch(e) {setMessage(getErrorMessage(e, '目录选择失败'));}}
+  async function chooseEngine() {try {const value = await selectEverythingExecutable(); if (!value) return; const next = {...optionsRef.current, everything_path: value}; await updateFileSearchSettings(next); if (alive.current) {optionsRef.current = next; setOptions(next); await refreshEngine();}} catch(e) {setMessage(getErrorMessage(e, 'Everything 路径无效'));}}
+  async function startEngine() {try {setStarting(true); setMessage('正在启动 Everything…'); await startFileSearchEngine(); await refreshEngine();} catch(e) {setStarting(false); setMessage(getErrorMessage(e, '启动失败'));}}
+  async function operate(file: FileResult, operation: 'open' | 'reveal' | 'copy') {setMenu(null); try {if (operation === 'copy') {await copyFileSearchPath(file.token); setMessage('完整路径已复制');} else await openFileSearchResult(file.token, operation);} catch(e) {setMessage(getErrorMessage(e, '文件操作失败'));}}
+  function keyboard(event: KeyboardEvent<HTMLElement>) {
+    if (event.key === 'Escape') {event.preventDefault(); if (menu) setMenu(null); else if (query) changeQuery(''); else if (isTauri()) void getCurrentWindow().hide().catch(() => {}); return;}
+    const tag = (event.target as HTMLElement).tagName;
+    if (tag === 'BUTTON' && !(event.target as HTMLElement).classList.contains('file-result')) return;
+    if (tag === 'INPUT' && (event.target as HTMLInputElement).type === 'checkbox') return;
+    if (tag === 'SELECT' || (tag === 'INPUT' && (event.target as HTMLInputElement).type === 'number')) return;
+    if (event.key === 'Enter' && selected) {event.preventDefault(); void operate(selected, 'open');}
+    if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && page?.items.length) {
+      event.preventDefault(); const index = page.items.findIndex(f => f.token === selected?.token); const next = Math.max(0, Math.min(page.items.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
+      setSelected(page.items[next]); if (list.current) {const y = next * 84; if (y < list.current.scrollTop) list.current.scrollTop = y; else if (y + 84 > list.current.scrollTop + viewportHeight) list.current.scrollTop = y + 84 - viewportHeight; setScrollTop(list.current.scrollTop);}
+    }
+  }
+  return <main className="app-shell file-search-shell" onKeyDown={keyboard} onClick={() => setMenu(null)}>
+    <section className="toolbar"><div className="title-group"><div className="app-mark"><Search size={18} /></div><div><h1>文件搜索</h1><p className="file-engine-line">{engine?.version ? `Everything ${engine.version}` : 'Everything 本地索引'}</p></div></div>
+      <div className="toolbar-actions"><button className="workspace-button" onClick={onBack}><Clipboard size={16} />剪贴板</button><button className="icon-button" aria-label="打开设置" onClick={onSettings}><Settings size={17} /></button></div></section>
+    <section className="search-row"><Search size={18} /><input aria-label="搜索本机文件" placeholder="搜索文件名 · 支持 Everything 多关键词与通配符" value={query} onChange={e => changeQuery(e.target.value)} autoFocus />{query && <button className="icon-button" aria-label="清空文件搜索" onClick={() => changeQuery('')}><X size={15} /></button>}</section>
+    <section className="file-scope-row"><FolderOpen size={16} /><select aria-label="搜索目录" value={rootPath ?? ''} onChange={e => changeRoot(e.target.value || null)}><option value="">全部索引范围</option>{options.recent_dirs.map(path => <option key={path} value={path}>{path}</option>)}{rootPath && !options.recent_dirs.includes(rootPath) && <option>{rootPath}</option>}</select><button onClick={() => void chooseRoot()}>选择目录</button><button className="icon-button" aria-label="刷新文件搜索" onClick={() => {cache.current.clear(); setRevision(r => r + 1); void refreshEngine();}}><RefreshCw size={16} /></button></section>
+    {engine?.state !== 'ready' ? <section className="file-engine-empty"><Search size={42} /><h2>连接 Everything</h2><p role="status">{message}</p><div className="file-detail-actions">
+      {engine?.exePath && <button disabled={starting} onClick={() => void startEngine()}>{starting ? '正在启动…' : '启动 Everything'}</button>}
+      <button onClick={() => void chooseEngine()}>选择 Everything.exe</button><button onClick={() => void refreshEngine()}>重新检测</button><button onClick={() => {if (isTauri()) void openEverythingDownload().catch(e => setMessage(getErrorMessage(e, '无法打开下载页面'))); else window.open('https://www.voidtools.com/downloads/', '_blank', 'noopener,noreferrer');}}>官方下载</button>
+    </div><p className="file-hint">文件搜索复用已安装的 Everything。前端预览模式无法查询本机索引。</p></section> : <>
+      <section className="file-search-grid"><nav className="file-categories" aria-label="文件类型">{FILE_CATEGORIES.map(item => <button key={item.key} className={category === item.key ? 'active' : ''} aria-pressed={category === item.key} onClick={() => {setCategory(item.key); setOffset(0);}}>{item.label}</button>)}</nav>
+        <div className="file-results" ref={list} role="listbox" aria-label="文件搜索结果" aria-busy={loading} onScroll={e => setScrollTop(e.currentTarget.scrollTop)}>
+          {loading && <p className="file-hint" role="status">正在搜索…</p>}
+          {!loading && !page?.items.length && <p className="file-hint">{message}</p>}
+          <div style={{height: (page?.items.length ?? 0) * 84, position: 'relative'}}><div style={{transform: `translateY(${virtual.offsetTop}px)`}}>{page?.items.slice(virtual.startIndex, virtual.endIndex).map(file => <button key={file.token} role="option" aria-selected={selected?.token === file.token} className={`file-result ${selected?.token === file.token ? 'selected' : ''}`} onClick={() => setSelected(file)} onDoubleClick={() => void operate(file, 'open')} onContextMenu={e => {e.preventDefault(); setSelected(file); setMenu({x: Math.min(e.clientX, window.innerWidth - 190), y: Math.min(e.clientY, window.innerHeight - 150), file});}}>
+            <span className="file-result-icon"><FileIcon file={file} /></span><span className="file-result-description"><strong>{file.name}</strong><small title={file.fullPath}>{file.fullPath}</small><small>{file.isDirectory ? '文件夹' : fileSize(file.size)} · {date(file.modifiedAt)}</small></span></button>)}
+          </div></div></div><PreviewPane key={selected?.token ?? 'empty'} file={selected} enabled={options.preview_enabled} report={setMessage} /></section>
+      <footer className="file-search-footer"><select aria-label="文件排序" value={options.sort} onChange={e => {save({...optionsRef.current, sort: e.target.value as FileSort}); setOffset(0);}}>{SORTS.map(sort => <option key={sort.key} value={sort.key}>{sort.label}</option>)}</select>
+        <label><input type="checkbox" checked={options.preview_enabled} onChange={e => save({...optionsRef.current, preview_enabled: e.target.checked})} />文件预览</label><span>共 {(page?.total ?? 0).toLocaleString()} 条</span>
+        <div className="file-pagination"><button disabled={loading || offset === 0} onClick={() => setOffset(o => Math.max(0, o - 50))}>上一页</button><input type="number" min={1} max={Math.max(1, Math.ceil((page?.total ?? 0) / 50))} aria-label="结果页码" value={jump} onChange={e => setJump(e.target.value)} onKeyDown={e => {if (e.key === 'Enter') {e.stopPropagation(); setOffset(filePageOffset(jump, page?.total ?? 0));}}} onBlur={() => setOffset(filePageOffset(jump, page?.total ?? 0))} /><span>/ {Math.max(1, Math.ceil((page?.total ?? 0) / 50))}</span><button disabled={loading || page?.nextOffset == null} onClick={() => setOffset(page!.nextOffset!)}>下一页</button></div>
+      </footer><p className="file-search-status" role="status">{message}{!engine.fastSorts.includes(options.sort) && ' · 当前排序未建立快速索引，可能较慢'}{page && page.effectiveSort !== options.sort && ` · 实际排序：${SORTS.find(s => s.key === page.effectiveSort)?.label}`}</p>
+    </>}
+    {menu && <div className="context-menu file-context-menu" style={{left: menu.x, top: menu.y}} onClick={e => e.stopPropagation()}><button onClick={() => void operate(menu.file, 'open')}>打开</button><button onClick={() => void operate(menu.file, 'reveal')}>定位所在目录</button><button onClick={() => void operate(menu.file, 'copy')}>复制完整路径</button>{menu.file.isDirectory && <button onClick={() => {changeRoot(menu.file.fullPath); setMenu(null);}}>在此目录搜索</button>}</div>}
+  </main>;
+}

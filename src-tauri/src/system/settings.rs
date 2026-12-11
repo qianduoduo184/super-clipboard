@@ -2,6 +2,18 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileSearchSettings {
+    pub everything_path: Option<String>,
+    pub recent_dirs: Vec<String>,
+    pub sort: crate::file_search::Sort,
+    pub preview_enabled: bool,
+}
+impl Default for FileSearchSettings {
+    fn default() -> Self { Self { everything_path: None, recent_dirs: vec![], sort: crate::file_search::Sort::ModifiedDesc, preview_enabled: true } }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NavFiltersConfig {
     pub visible: Vec<String>,
 }
@@ -41,6 +53,8 @@ pub struct AppSettings {
     pub custom_data_dir: Option<String>,
     #[serde(default)]
     pub custom_log_dir: Option<String>,
+    #[serde(default)]
+    pub file_search: FileSearchSettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -71,6 +85,7 @@ impl Default for AppSettings {
             nav_filters_config: NavFiltersConfig::default(),
             custom_data_dir: None,
             custom_log_dir: None,
+            file_search: FileSearchSettings::default(),
         }
     }
 }

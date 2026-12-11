@@ -79,6 +79,17 @@ export function synchronizeVersionDocuments(documents, version) {
       `$1${version}$2`,
       'src-tauri/Cargo.lock',
     ),
+    readme: replaceRequired(
+      replaceRequired(
+        documents.readme,
+        /\*\*当前仓库版本：v\d+\.\d+\.\d+\*\*/,
+        `**当前仓库版本：v${version}**`,
+        'README.md',
+      ),
+      /^### v\d+\.\d+\.\d+（当前仓库版本）$/m,
+      `### v${version}（当前仓库版本）`,
+      'README.md',
+    ),
   };
 }
 
@@ -107,6 +118,7 @@ async function main() {
     tauriConfig: resolve(projectRoot, 'src-tauri/tauri.conf.json'),
     cargoToml: resolve(projectRoot, 'src-tauri/Cargo.toml'),
     cargoLock: resolve(projectRoot, 'src-tauri/Cargo.lock'),
+    readme: resolve(projectRoot, 'README.md'),
   };
   const entries = await Promise.all(
     Object.entries(paths).map(async ([key, path]) => [key, await readFile(path, 'utf8')]),

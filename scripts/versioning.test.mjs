@@ -30,6 +30,7 @@ test('synchronizes the release version across npm, Tauri, and Cargo manifests', 
     tauriConfig: '{"productName":"super-clipboard","version":"1.1.1"}\n',
     cargoToml: '[package]\nname = "super-clipboard"\nversion = "1.1.1"\n\n[dependencies]\n',
     cargoLock: '[[package]]\nname = "super-clipboard"\nversion = "1.1.1"\ndependencies = []\n',
+    readme: '**当前仓库版本：v1.1.1**。\n\n### v1.1.1（当前仓库版本）\n\n### v1.0.7\n历史记录\n',
   }, '1.1.2');
 
   assert.equal(JSON.parse(updated.packageJson).version, '1.1.2');
@@ -38,6 +39,9 @@ test('synchronizes the release version across npm, Tauri, and Cargo manifests', 
   assert.equal(JSON.parse(updated.tauriConfig).version, '1.1.2');
   assert.match(updated.cargoToml, /version = "1\.1\.2"/);
   assert.match(updated.cargoLock, /version = "1\.1\.2"/);
+  assert.match(updated.readme, /\*\*当前仓库版本：v1\.1\.2\*\*/);
+  assert.match(updated.readme, /### v1\.1\.2（当前仓库版本）/);
+  assert.match(updated.readme, /### v1\.0\.7\n历史记录/);
 });
 
 test('release workflow uses patch versions and persists the successful release version', async () => {

@@ -1,4 +1,5 @@
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_updater::UpdaterExt;
 
@@ -16,6 +17,69 @@ use std::sync::Mutex;
 use crate::storage::repository::{ClipboardItem, ClipboardSearchPage, SearchCursor, SearchFilters};
 use crate::system::settings::AppSettings;
 use crate::AppState;
+
+#[tauri::command]
+pub async fn get_file_search_status(app: AppHandle) -> Result<crate::file_search::EngineStatus, String> {
+    let path = app.state::<AppState>().settings.lock().map_err(|e| e.to_string())?.file_search.everything_path.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::file_search::status(path.as_deref())).await.map_err(|e|e.to_string())
+}
+#[tauri::command]
+pub async fn start_file_search_engine(app: AppHandle) -> Result<(), String> {
+    let path = app.state::<AppState>().settings.lock().map_err(|e| e.to_string())?.file_search.everything_path.clone();
+    tauri::async_runtime::spawn_blocking(move || crate::file_search::start(path.as_deref())).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn search_files(app: AppHandle, request: crate::file_search::SearchRequest) -> Result<crate::file_search::SearchPage, String> {
+    let sequence=app.state::<crate::file_search::FileSearchState>().begin_search();
+    tauri::async_runtime::spawn_blocking(move || app.state::<crate::file_search::FileSearchState>().search(request,sequence)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub fn cancel_file_search(state: State<'_,crate::file_search::FileSearchState>) {state.cancel();}
+#[tauri::command]
+pub async fn get_file_search_detail(app:AppHandle, token:String)->Result<crate::file_search::FileResult,String>{
+    tauri::async_runtime::spawn_blocking(move || app.state::<crate::file_search::FileSearchState>().detail(&token)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn get_file_preview(app:AppHandle,request:crate::file_search::PreviewRequest)->Result<crate::file_search::FilePreview,String>{
+    let state=app.state::<crate::file_search::FileSearchState>();
+    let sequence=state.preview_sequence.fetch_add(1,std::sync::atomic::Ordering::SeqCst)+1;
+    let slots=state.preview_slots.clone();
+    let _permit=slots.acquire_owned().await.map_err(|e|e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move||app.state::<crate::file_search::FileSearchState>().preview(&request,sequence)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub async fn open_file_search_result(app:AppHandle,token:String,operation:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let path=app.state::<crate::file_search::FileSearchState>().path(&token)?;
+        match operation.as_str(){
+            "open"=>app.opener().open_path(path.to_string_lossy(),None::<&str>).map_err(|e|e.to_string()),
+            "reveal"=>app.opener().reveal_item_in_dir(path).map_err(|e|e.to_string()),
+            _=>Err("未知的文件操作".into()),
+        }
+    }).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+pub fn copy_file_search_path(state:State<'_,crate::file_search::FileSearchState>,token:String)->Result<(),String>{
+    let path=state.registered(&token)?.result.full_path;
+    #[cfg(windows)] {crate::clipboard::win::write_text_to_clipboard(&path).map_err(|e|e.to_string())}
+    #[cfg(not(windows))] {let _=path;Err("文件操作仅支持 Windows".into())}
+}
+#[tauri::command]
+pub async fn select_everything_executable()->Result<Option<String>,String>{
+    Ok(rfd::AsyncFileDialog::new().set_title("选择 Everything.exe").add_filter("Everything 程序", &["exe"]).pick_file().await.map(|f|f.path().to_string_lossy().into_owned()))
+}
+#[tauri::command]
+pub fn open_everything_download(app:AppHandle)->Result<(),String>{
+    app.opener().open_url("https://www.voidtools.com/downloads/",None::<&str>).map_err(|e|e.to_string())
+}
+#[tauri::command]
+pub fn update_file_search_settings(state:State<'_,AppState>,mut options:crate::system::settings::FileSearchSettings)->Result<crate::system::settings::FileSearchSettings,String>{
+    if let Some(path)=options.everything_path.as_deref(){if !Path::new(path).is_file() || !Path::new(path).file_name().is_some_and(|p|p.to_string_lossy().eq_ignore_ascii_case("Everything.exe")){return Err("请选择已安装的 Everything.exe".into());}}
+    options.recent_dirs.retain(|p|Path::new(p).is_absolute() && !p.contains('\0'));options.recent_dirs.truncate(10);
+    let mut settings=state.settings.lock().map_err(|e|e.to_string())?;
+    let mut next=settings.clone();next.file_search=options.clone();next.save(&state.settings_path).map_err(|e|e.to_string())?;*settings=next;
+    Ok(options)
+}
 
 fn copy_image_blob_with<T>(
     image_store: &crate::blobs::store::ImageBlobStore,

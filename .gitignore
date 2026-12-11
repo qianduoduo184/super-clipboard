@@ -6,6 +6,7 @@ dist/
 
 # Tauri / Rust build output
 src-tauri/target/
+src-tauri/gen/schemas/
 
 # Local environment files
 .env
@@ -28,6 +29,7 @@ Thumbs.db
 .idea/
 .vscode/
 CLAUDE.md
+.claude/settings.local.json
 
 # Local runtime data
 *.sqlite

@@ -1,0 +1,9 @@
+export type FileCategory = 'all' | 'folders' | 'word' | 'ppt' | 'excel' | 'pdf' | 'txt' | 'images' | 'archives';
+export type FileSort = 'modified_desc' | 'modified_asc' | 'name_asc' | 'name_desc' | 'size_desc' | 'path_asc';
+export type FileSearchSettings = { everything_path: string | null; recent_dirs: string[]; sort: FileSort; preview_enabled: boolean };
+export type EngineStatus = { state: 'ready' | 'loading' | 'not_running' | 'not_installed' | 'unsupported' | 'error'; exePath: string | null; version: string | null; indexReady: boolean; fastSorts: FileSort[]; message: string };
+export type FileResult = { token: string; name: string; fullPath: string; extension: string; isDirectory: boolean; size: number | null; modifiedAt: number | null; createdAt: number | null };
+export type FileSearchRequest = { requestId: number; query: string; rootPath: string | null; category: FileCategory; sort: FileSort; offset: number; limit: number };
+export type FileSearchPage = { requestId: number; items: FileResult[]; total: number; nextOffset: number | null; effectiveSort: FileSort; elapsedMs: number };
+export type PreviewRequest = { token: string; requestId: number; sheet: string | null; slide: number | null };
+export type FilePreview = { requestId: number; kind: 'info' | 'text' | 'image' | 'pdf' | 'table' | 'archive' | 'slides'; text: string; sheets: string[]; sheet: string | null; rows: string[][]; slide: number; slideCount: number; entries: {name: string; size: number | null; isDirectory: boolean}[]; mediaToken: string | null; truncated: boolean; message: string | null };

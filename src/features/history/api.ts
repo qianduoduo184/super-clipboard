@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { EngineStatus, FilePreview, FileResult, FileSearchPage, FileSearchRequest, FileSearchSettings, PreviewRequest } from '../file-search/types';
 import {
   mapBackendBackupInfo,
   type BackendBackupInfo,
@@ -60,6 +61,7 @@ export type AppSettings = {
   nav_filters_config: NavFiltersConfig;
   custom_data_dir?: string | null;
   custom_log_dir?: string | null;
+  file_search?: FileSearchSettings;
 };
 
 export type DiagnosticsInfo = {
@@ -207,3 +209,15 @@ export async function parseBackupInfo(backupPath: string) {
 export async function importBackup(backupPath: string, merge: boolean) {
   return invoke<number>('import_backup', { backupPath, merge });
 }
+
+export const getFileSearchStatus = () => invoke<EngineStatus>('get_file_search_status');
+export const startFileSearchEngine = () => invoke<void>('start_file_search_engine');
+export const searchFiles = (request: FileSearchRequest) => invoke<FileSearchPage>('search_files', {request});
+export const cancelFileSearch = () => invoke<void>('cancel_file_search');
+export const getFileSearchDetail = (token: string) => invoke<FileResult>('get_file_search_detail', {token});
+export const getFilePreview = (request: PreviewRequest) => invoke<FilePreview>('get_file_preview', {request});
+export const openFileSearchResult = (token: string, operation: 'open' | 'reveal') => invoke<void>('open_file_search_result', {token, operation});
+export const copyFileSearchPath = (token: string) => invoke<void>('copy_file_search_path', {token});
+export const selectEverythingExecutable = () => invoke<string | null>('select_everything_executable');
+export const openEverythingDownload = () => invoke<void>('open_everything_download');
+export const updateFileSearchSettings = (options: FileSearchSettings) => invoke<FileSearchSettings>('update_file_search_settings', {options});

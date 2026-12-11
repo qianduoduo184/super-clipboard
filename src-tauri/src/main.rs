@@ -5,6 +5,7 @@ mod blobs;
 mod clipboard;
 mod commands;
 mod diagnostics;
+mod file_search;
 mod storage;
 mod system;
 
@@ -92,7 +93,22 @@ fn main() {
             None,
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .register_asynchronous_uri_scheme_protocol("file-preview", |context, request, responder| {
+            let app = context.app_handle().clone();
+            let slots = app.state::<file_search::FileSearchState>().media_slots.clone();
+            tauri::async_runtime::spawn(async move {
+                let _permit = slots.acquire_owned().await;
+                let result = tauri::async_runtime::spawn_blocking(move || {
+                    file_search::media_response(&app.state::<file_search::FileSearchState>(), request)
+                }).await;
+                match result {
+                    Ok(response) => responder.respond(response),
+                    Err(_) => responder.respond(tauri::http::Response::builder().status(500).body(Vec::<u8>::new()).unwrap()),
+                }
+            });
+        })
         .setup(|app| {
+            app.manage(file_search::FileSearchState::new(app.path().resource_dir()?));
             let app_data = app.path().app_data_dir()?;
             let fallback_log_path = app_data.join("logs").join("super-clipboard.log");
             let log_path = match diagnostics::init(&app_data) {
@@ -268,7 +284,18 @@ fn main() {
             commands::export_backup,
             commands::select_backup_file,
             commands::parse_backup_info,
-            commands::import_backup
+            commands::import_backup,
+            commands::get_file_search_status,
+            commands::start_file_search_engine,
+            commands::search_files,
+            commands::cancel_file_search,
+            commands::get_file_search_detail,
+            commands::get_file_preview,
+            commands::open_file_search_result,
+            commands::copy_file_search_path,
+            commands::select_everything_executable,
+            commands::open_everything_download,
+            commands::update_file_search_settings
         ])
         .run(tauri::generate_context!())
         .expect("failed to run super-clipboard");

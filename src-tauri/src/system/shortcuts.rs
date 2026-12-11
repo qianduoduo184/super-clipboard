@@ -1,6 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
 pub fn register_shortcut(
@@ -22,6 +22,7 @@ pub fn register_shortcut(
                 ));
                 let _ = window.show();
                 let _ = window.set_focus();
+                let _ = handle.emit("open-clipboard", ());
             }
         })?;
     if let Ok(mut guard) = current_shortcut.lock() {

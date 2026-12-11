@@ -4,9 +4,9 @@ super-clipboard 使用 GitHub Actions 自动构建 Windows 成品并上传到 Gi
 
 ## 自动发版策略
 
-每次推送到 `main` 分支后会触发 `.github/workflows/release.yml`。Release workflow 会根据仓库清单版本和已有 Release tag 自动选择下一个稳定 PATCH 版本。例如当前最高版本为 `1.1.1` 时，下一次成功构建会发布 `1.1.2`。如果仓库清单已被人工提升到更高的 MINOR 或 MAJOR 版本，则优先采用该显式版本。
+包含代码或发布配置改动的 `main` 推送会触发 `.github/workflows/release.yml`；仅修改 Markdown、`docs/**`、`.gitignore` 或 CI 检查工作流不会触发发布，也可以手动运行。Release workflow 根据仓库清单版本和已有 Release tag 自动选择下一个稳定 PATCH 版本。例如当前最高版本为 `1.1.9` 时，下一次成功构建会发布 `1.1.10`。如果仓库清单已被人工提升到更高的 MINOR 或 MAJOR 版本，则优先采用该显式版本。
 
-版本会在构建前同步到 `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml` 和 `src-tauri/Cargo.lock`。Release 创建成功后，GitHub Actions 会将这些版本文件提交回 `main`，提交消息带有 `[skip ci]`，因此不会递归触发下一轮构建。
+版本会在构建前同步到 `package.json`、`package-lock.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock`，并更新 README 的当前版本及版本历史标题。Release 创建成功后，GitHub Actions 会将这些文件提交回 `main`，提交消息带有 `[skip ci]`，因此不会递归触发下一轮构建。
 
 如果仓库还没有配置 updater signing Secret，workflow 会临时关闭 updater artifacts，仍然构建并上传 Windows 安装包；构建结束后会恢复配置，避免把临时关闭状态提交回仓库。配置好 Secret 后会额外生成自动更新所需的签名产物。
 
@@ -14,13 +14,13 @@ super-clipboard 使用 GitHub Actions 自动构建 Windows 成品并上传到 Gi
 
 1. 检出仓库。
 2. 安装 Node.js 22。
-3. 安装 Rust stable。
+3. 安装 Rust 1.96.0 并缓存依赖。
 4. 执行 `npm ci`。
 5. 计算下一个稳定版本并同步全部版本文件。
-6. 执行 `npm test`。
-7. 执行 `npx tsc --noEmit`。
+6. 执行 `npm run ci:frontend`，包含前端测试和 TypeScript 类型检查。
+7. 执行 `cargo test --locked --manifest-path src-tauri/Cargo.toml`。
 8. 检查 updater signing Secret 是否存在。
-9. Secret 存在时，预检 updater 私钥格式和密码。
+9. Secret 存在时，构建带签名的安装包和更新产物；无效密钥会导致构建失败。
 10. Secret 缺失时，临时关闭 `bundle.createUpdaterArtifacts`。
 11. 使用 `tauri-apps/tauri-action@v0` 构建 Tauri Windows 应用。
 12. 创建 GitHub Release，并上传 Tauri 生成的安装包。
@@ -55,6 +55,7 @@ super-clipboard-v1.1.2
 npm test
 npx tsc --noEmit
 npm run build
+cargo test --locked --manifest-path src-tauri/Cargo.toml
 ```
 
 本地 Tauri 构建需要 Rust 工具链：
@@ -87,7 +88,7 @@ src-tauri/target/release/bundle/
 ## 当前约定
 
 - 每次任务产生代码或文档修改后，完成验证即提交并推送。
-- 每次推送到 `main` 后，由 GitHub Actions 自动生成正式 Release。
+- 符合触发路径条件的 `main` 推送，由 GitHub Actions 自动生成正式 Release。
 - 未明确指定版本类型时，“构建”或“发版”默认自动递增 PATCH 版本。
 - 如需 MINOR 或 MAJOR 版本，先显式同步仓库中的五个版本文件；Action 会尊重高于现有 Release tag 的显式版本。
 - 自动更新依赖 GitHub latest release endpoint；如果改回 prerelease，需要同步调整 updater endpoint。

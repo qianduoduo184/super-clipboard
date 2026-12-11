@@ -15,6 +15,7 @@ export type AppSettings = {
   nav_filters_config: NavFiltersConfig;
   custom_data_dir?: string | null;
   custom_log_dir?: string | null;
+  file_search?: import('../features/file-search/types').FileSearchSettings;
 };
 
 export function createDefaultSettings(): AppSettings;

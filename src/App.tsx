@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { convertFileSrc } from '@tauri-apps/api/core';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
@@ -35,6 +35,7 @@ import {
 } from './lib/history-ui';
 import { applyThemeMode, getErrorMessage, mergeSettings, shouldCheckForUpdatesToday, toLocalDateString } from './lib/settings-model';
 import SettingsView from './features/settings/SettingsView';
+const FileSearchView = lazy(() => import('./features/file-search/FileSearchView'));
 import {
   advanceImageFallback,
   beginDetailRequest,
@@ -188,6 +189,15 @@ function useDebouncedValue<T>(value: T, delay: number) {
 }
 
 export default function App() {
+  const [activeView, setActiveView] = useState<'clipboard' | 'files'>(() => import.meta.env.DEV && window.location.hash === '#files' ? 'files' : 'clipboard');
+  const activeViewRef = useRef(activeView);
+  activeViewRef.current = activeView;
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void listen('open-clipboard', () => {setActiveView('clipboard'); setSettingsOpen(false);}).then(value => {if (disposed) value(); else unlisten = value;}).catch(() => {});
+    return () => {disposed = true; unlisten?.();};
+  }, []);
   const [query, setQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
   const [recording, setRecording] = useState(true);
@@ -465,11 +475,12 @@ export default function App() {
 
   // Window blur/hide handler: clear search and close window on blur
   useEffect(() => {
+    if (!isTauri()) return;
     let unlistenBlur: (() => void) | undefined;
 
     getCurrentWindow()
       .onFocusChanged(({ payload: focused }) => {
-        if (!focused && !settingsOpenRef.current) {
+        if (!focused && !settingsOpenRef.current && activeViewRef.current === 'clipboard') {
           // Window lost focus (and not on the Settings screen, whose native file/
           // folder dialogs also blur the window). Clear search and hide.
           setQuery('');
@@ -960,6 +971,8 @@ export default function App() {
     );
   }
 
+  if (activeView === 'files') return <Suspense fallback={<main className="app-shell"><p>正在加载文件搜索…</p></main>}><FileSearchView onBack={() => setActiveView('clipboard')} onSettings={() => setSettingsOpen(true)} /></Suspense>;
+
   return (
     <main
       className="app-shell"
@@ -990,6 +1003,7 @@ export default function App() {
           </div>
         </div>
         <div className="toolbar-actions">
+          <button className="workspace-button" onClick={() => setActiveView('files')}><Search size={16} />文件搜索</button>
           <button
             className="icon-button"
             title={recording ? '暂停记录' : '恢复记录'}

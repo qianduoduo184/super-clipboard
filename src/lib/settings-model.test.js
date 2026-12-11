@@ -28,6 +28,7 @@ test('createDefaultSettings returns product defaults', () => {
     },
     custom_data_dir: null,
     custom_log_dir: null,
+    file_search: { everything_path: null, recent_dirs: [], sort: 'modified_desc', preview_enabled: true },
   });
 });
 
@@ -47,6 +48,7 @@ test('mergeSettings keeps defaults for missing backend values', () => {
     },
     custom_data_dir: null,
     custom_log_dir: null,
+    file_search: { everything_path: null, recent_dirs: [], sort: 'modified_desc', preview_enabled: true },
   });
 });
 
@@ -117,6 +119,7 @@ test('mergeSettings preserves auto update values from backend', () => {
     },
     custom_data_dir: null,
     custom_log_dir: null,
+    file_search: { everything_path: null, recent_dirs: [], sort: 'modified_desc', preview_enabled: true },
   });
 });
 
