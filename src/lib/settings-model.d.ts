@@ -7,6 +7,7 @@ export type AppSettings = {
   max_history_items: number;
   retention_days: number;
   global_shortcut: string;
+  file_search_shortcut: string;
   autostart_enabled: boolean;
   preview_enabled: boolean;
   theme_mode: 'light' | 'dark' | 'system';

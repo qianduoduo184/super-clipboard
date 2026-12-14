@@ -39,6 +39,8 @@ pub struct AppSettings {
     pub max_history_items: i64,
     pub retention_days: i64,
     pub global_shortcut: String,
+    #[serde(default = "default_file_search_shortcut")]
+    pub file_search_shortcut: String,
     pub autostart_enabled: bool,
     #[serde(default = "default_preview_enabled")]
     pub preview_enabled: bool,
@@ -79,6 +81,7 @@ impl Default for AppSettings {
             max_history_items: 10_000,
             retention_days: 30,
             global_shortcut: "Ctrl+Shift+V".to_string(),
+            file_search_shortcut: default_file_search_shortcut(),
             autostart_enabled: false,
             preview_enabled: true,
             theme_mode: ThemeMode::Light,
@@ -94,6 +97,10 @@ impl Default for AppSettings {
 
 fn default_preview_enabled() -> bool {
     true
+}
+
+fn default_file_search_shortcut() -> String {
+    "Ctrl+Shift+F".to_string()
 }
 
 impl AppSettings {
@@ -120,6 +127,16 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_settings_gain_an_independent_file_search_shortcut() {
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("file_search_shortcut");
+        value["global_shortcut"] = serde_json::json!("Ctrl+Alt+V");
+        let settings: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(settings.global_shortcut, "Ctrl+Alt+V");
+        assert_eq!(settings.file_search_shortcut, "Ctrl+Shift+F");
+    }
 
     #[test]
     fn legacy_file_search_settings_gain_compact_results_without_losing_preferences() {

@@ -1,7 +1,7 @@
 import {lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent} from 'react';
 import {convertFileSrc, isTauri} from '@tauri-apps/api/core';
 import {getCurrentWindow} from '@tauri-apps/api/window';
-import {Clipboard, Copy, ExternalLink, FileArchive, FileText, Folder, FolderOpen, Image, RefreshCw, Search, Settings, X} from 'lucide-react';
+import {Copy, ExternalLink, FileArchive, FileText, Folder, FolderOpen, Image, RefreshCw, Search} from 'lucide-react';
 import {FILE_CATEGORIES, currentFileResponse, defaultFileSearchSettings, filePageOffset, fileRowHeight, fileSize, rememberDirectory} from '../../lib/file-search-model';
 import {getErrorMessage} from '../../lib/settings-model';
 import {calculateVirtualWindow} from '../../lib/history-ui';
@@ -9,6 +9,8 @@ import {cancelFileSearch, copyFileSearchPath, getFilePreview, getFileSearchDetai
 import type {EngineStatus, FileCategory, FilePreview, FileResult, FileSearchPage, FileSearchSettings, FileSort} from './types';
 const PdfPreview = lazy(() => import('./PdfPreview'));
 import ImagePreview from '../../components/ImagePreview';
+import WorkspaceHeader from '../../components/WorkspaceHeader';
+import WorkspaceSearch from '../../components/WorkspaceSearch';
 
 let requestSerial = 0;
 const SORTS: {key: FileSort; label: string}[] = [
@@ -82,7 +84,7 @@ function PreviewPane({file, enabled, report}: {file: FileResult | null; enabled:
     </div>
   </aside>;
 }
-export default function FileSearchView({onBack, onSettings}: {onBack: () => void; onSettings: () => void}) {
+export default function FileSearchView({onBack, onSettings, recording, onRecordingChange, focusRequest}: {onBack: () => void; onSettings: () => void; recording: boolean; onRecordingChange: () => void; focusRequest: number}) {
   const [query, setQuery] = useState(''); const [debounced, setDebounced] = useState('');
   const [searchTick, setSearchTick] = useState(0);
   const [rootPath, setRootPath] = useState<string | null>(null); const [category, setCategory] = useState<FileCategory>('all');
@@ -175,9 +177,8 @@ export default function FileSearchView({onBack, onSettings}: {onBack: () => void
     }
   }
   return <main className="app-shell file-search-shell" onKeyDown={keyboard} onClick={() => setMenu(null)}>
-    <section className="toolbar"><div className="title-group"><div className="app-mark"><Search size={18} /></div><div><h1>文件搜索</h1><p className="file-engine-line">{engine?.version ? `Everything ${engine.version}` : 'Everything 本地索引'}</p></div></div>
-      <div className="toolbar-actions"><button className="workspace-button" onClick={onBack}><Clipboard size={16} />剪贴板</button><button className="icon-button" aria-label="打开设置" onClick={onSettings}><Settings size={17} /></button></div></section>
-    <section className="search-row"><Search size={18} /><input aria-label="搜索本机文件" placeholder="搜索文件名 · 支持 Everything 多关键词与通配符" value={query} onChange={e => changeQuery(e.target.value)} autoFocus />{query && <button className="icon-button" aria-label="清空文件搜索" onClick={() => changeQuery('')}><X size={15} /></button>}</section>
+    <WorkspaceHeader view="files" recording={recording} status={engine?.version ? `Everything ${engine.version}` : 'Everything 本地索引'} tone={engine?.state === 'ready' ? 'connected' : 'warning'} onViewChange={view => {if (view === 'clipboard') onBack();}} onRecordingChange={onRecordingChange} onSettings={onSettings} />
+    <WorkspaceSearch value={query} onChange={changeQuery} label="搜索本机文件" placeholder="搜索文件名 · 支持 Everything 多关键词与通配符" clearLabel="清空文件搜索" focusRequest={focusRequest} />
     <section className="file-scope-row"><FolderOpen size={16} /><select aria-label="搜索目录" value={rootPath ?? ''} onChange={e => changeRoot(e.target.value || null)}><option value="">全部索引范围</option>{options.recent_dirs.map(path => <option key={path} value={path}>{path}</option>)}{rootPath && !options.recent_dirs.includes(rootPath) && <option>{rootPath}</option>}</select><button onClick={() => void chooseRoot()}>选择目录</button><button className="icon-button" aria-label="刷新文件搜索" onClick={() => {cache.current.clear(); setRevision(r => r + 1); void refreshEngine();}}><RefreshCw size={16} /></button></section>
     {engine?.state !== 'ready' ? <section className="file-engine-empty"><Search size={42} /><h2>连接 Everything</h2><p role="status">{message}</p><div className="file-detail-actions">
       {engine?.exePath && <button disabled={starting} onClick={() => void startEngine()}>{starting ? '正在启动…' : '启动 Everything'}</button>}

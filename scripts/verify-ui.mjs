@@ -66,7 +66,8 @@ try {
         {id: 'image-1', hash: 'image-1', item_type: 'image', preview: '长条截图', content_path: 'fixture.png', thumbnail_path: 'fixture.png', source_app: 'Paint.exe', size_bytes: 4000},
         {id: 'text-2', hash: 'text-2', item_type: 'text', preview: '第二条文本记录', content: '第二条文本记录的完整内容', source_app: 'Notepad.exe', size_bytes: 40},
       ].map(item => ({favorite: false, pinned: false, created_at: Date.now() * 1000, updated_at: Date.now() * 1000, ...item}));
-      const state = window.__uiFixture = {settings: structuredClone(defaults), failSave: false, partialSave: false, delaySave: 0, calls: [], files: new Map()};
+      const state = window.__uiFixture = {settings: structuredClone(defaults), failSave: false, partialSave: false, delaySave: 0, calls: [], files: new Map(), listeners: {}};
+      state.emit = event => {const listener = state.listeners[event]; if (!listener) throw new Error(`No listener for ${event}`); window[`_${listener.handler}`]({event, id: listener.id, payload: null});};
       let callbackId = 0;
       window.__TAURI_INTERNALS__ = {
         metadata: {currentWindow: {label: 'main'}, currentWebview: {label: 'main'}},
@@ -83,6 +84,12 @@ try {
           if (command === 'update_file_search_settings') {state.settings.file_search = structuredClone(args.options); return args.options;}
           if (command === 'get_diagnostics') return {app_data_dir: 'C:\\UI Test', log_path: 'C:\\UI Test\\app.log'};
           if (command === 'check_update') return {available: false};
+          if (command === 'set_global_shortcut' || command === 'set_file_search_shortcut') {
+            const field = command === 'set_global_shortcut' ? 'global_shortcut' : 'file_search_shortcut';
+            const other = field === 'global_shortcut' ? 'file_search_shortcut' : 'global_shortcut';
+            if (args.shortcut === state.settings[other]) throw new Error('剪贴板与文件搜索快捷键不能相同');
+            state.settings[field] = args.shortcut; return structuredClone(state.settings);
+          }
           if (command === 'plugin:app|version') return version;
           if (command === 'get_clipboard_status') return {blocked: false, message: '', required_additional: 0, revision: 0};
           if (command === 'search_items') return {items: records.filter(item => !args.query || item.preview.includes(args.query)), next_cursor: null};
@@ -106,6 +113,8 @@ try {
             return {requestId: args.request.requestId, kind, text: '文本预览内容\n'.repeat(300), sheets: kind === 'table' ? ['工作表1', '工作表2'] : [], sheet: args.request.sheet || '工作表1', rows: Array.from({length: 200}, (_, index) => [`第${index + 1}行`, '单元格内容', '100']), slide: args.request.slide || 0, slideCount: 2, entries: [{name: 'archive.txt', isDirectory: false, size: 100}], mediaToken: kind === 'pdf' ? 'pdf' : kind === 'image' ? 'image' : null, truncated: false, message: null};
           }
           if (command === 'toggle_pin' || command === 'toggle_favorite') {const item = records.find(item => item.id === args.id); if (item) item[command === 'toggle_pin' ? 'pinned' : 'favorite'] = !item[command === 'toggle_pin' ? 'pinned' : 'favorite']; return;}
+          if (command === 'plugin:event|listen') {const id = ++callbackId; state.listeners[args.event] = {id, handler: args.handler}; return id;}
+          if (command === 'plugin:event|unlisten') {if (state.listeners[args.event]?.id === args.eventId) delete state.listeners[args.event]; return;}
           if (command.startsWith('plugin:event|')) return ++callbackId;
           if (['paste_item', 'copy_item', 'cancel_file_search', 'open_file_search_result', 'copy_file_search_path', 'set_recording_enabled'].includes(command) || command.startsWith('plugin:window|')) return;
           throw new Error(`Unexpected test command: ${command}`);
@@ -116,6 +125,9 @@ try {
     await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor();
     assert.ok((await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).innerText()).includes('1 分钟前'));
     const search = page.getByRole('textbox', {name: '搜索剪贴板记录'});
+    const workspaceBounds = () => page.evaluate(() => Object.fromEntries(['.workspace-header', '.app-mark', '.workspace-header h1', '.toolbar-actions', '.workspace-tabs', '.workspace-header [aria-label="打开设置"]', '.search-row', '.search-row > svg', '.search-row input'].map(selector => {const box = document.querySelector(selector).getBoundingClientRect(); return [selector, {x: box.x, y: box.y, width: box.width, height: box.height}];})));
+    const clipboardBounds = await workspaceBounds();
+    const clipboardPanelTop = (await page.locator('.content-grid').boundingBox()).y;
     await search.focus();
     assert.equal(await search.evaluate(element => getComputedStyle(element).outlineStyle), 'none');
     assert.notEqual(await page.locator('.search-row').evaluate(element => getComputedStyle(element).boxShadow), 'none');
@@ -171,6 +183,13 @@ try {
 
     await page.getByRole('button', {name: '文件搜索', exact: true}).click();
     const results = page.locator('.file-results'); await results.getByRole('option').first().waitFor();
+    const filesBounds = await workspaceBounds();
+    assert.ok(Math.abs(clipboardPanelTop - (await page.locator('.file-search-grid').boundingBox()).y) < 0.5, 'result panels differ between workspaces');
+    for (const [selector, box] of Object.entries(clipboardBounds)) {
+      for (const key of selector.endsWith('h1') ? ['x', 'y', 'height'] : ['x', 'y', 'width', 'height']) assert.ok(Math.abs(box[key] - filesBounds[selector][key]) < 0.5, `${selector} ${key} differs between workspaces`);
+    }
+    assert.equal(await page.getByRole('button', {name: '文件搜索', exact: true}).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.getByRole('button', {name: '剪贴板', exact: true}).getAttribute('aria-pressed'), 'false');
     await page.waitForFunction(() => document.querySelector('.file-pdf canvas')?.dataset.renderedPage === '1');
     assert.equal(await page.locator('.file-information').getAttribute('open'), null);
     await page.locator('.file-information summary').click();
@@ -243,6 +262,25 @@ try {
     const generalSection = page.locator('.settings-section[aria-labelledby="settings-general-title"]');
     assert.equal(await generalSection.getByText('自动检查更新', {exact: true}).count(), 0);
     assert.equal(await generalSection.getByText('手动检查更新', {exact: true}).count(), 0);
+    assert.equal(await generalSection.locator('small').count(), 0);
+    const themeTip = generalSection.getByRole('button', {name: '主题说明', exact: true});
+    assert.equal(await themeTip.count(), 1);
+    await themeTip.hover();
+    await page.getByRole('tooltip').waitFor();
+    assert.equal(await page.getByRole('tooltip').innerText(), '选择亮色、暗色，或随 Windows 系统主题自动切换');
+    const tipBox = await page.getByRole('tooltip').boundingBox();
+    assert.ok(tipBox.x >= 0 && tipBox.x + tipBox.width <= profile.width);
+    assert.ok(tipBox.y >= 0 && tipBox.y + tipBox.height <= profile.height);
+    await page.screenshot({path: resolve(output, `${profile.name}-settings-tip.png`)});
+    await page.keyboard.press('Escape'); await page.getByRole('tooltip').waitFor({state: 'detached'});
+    await page.getByRole('button', {name: '跟随系统', exact: true}).waitFor();
+    await themeTip.focus(); await page.keyboard.press('Escape');
+    await page.getByRole('tooltip').waitFor({state: 'detached'});
+    await page.getByRole('button', {name: '跟随系统', exact: true}).waitFor();
+    await page.getByRole('button', {name: '常规', exact: true}).focus();
+    await themeTip.focus(); await page.getByRole('tooltip').waitFor();
+    await page.getByRole('button', {name: '常规', exact: true}).focus();
+    await page.mouse.move(0, 0); await page.getByRole('tooltip').waitFor({state: 'detached'});
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), profile.colorScheme);
     await page.evaluate(() => {window.__uiFixture.failSave = true; window.__uiFixture.delaySave = 120;});
     await page.getByRole('button', {name: '亮色', exact: true}).click();
@@ -284,6 +322,24 @@ try {
       await page.getByRole('button', {name, exact: true}).click();
       await page.locator('.settings-section:not([hidden])').getByText(text, {exact: true}).first().waitFor();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      const visibleSection = page.locator('.settings-section:not([hidden])');
+      const tipNames = name === '记录规则' ? ['记录剪贴板', '最大历史条数', '最长保存时间', '清空历史'] : name === '快捷键' ? ['全局快捷键', '文件搜索快捷键', '选择并粘贴', '隐藏窗口', '上下导航'] : name === '备份与存储' ? ['导出备份', '导入备份'] : ['自动检查更新', '手动检查更新'];
+      assert.equal(await visibleSection.locator('small').count(), name === '备份与存储' ? 2 : name === '诊断与关于' ? 3 : 0);
+      for (const tipName of tipNames) {
+        await visibleSection.getByRole('button', {name: `${tipName}说明`, exact: true}).hover();
+        await page.getByRole('tooltip').waitFor();
+        assert.ok((await page.getByRole('tooltip').innerText()).trim().length > 0);
+        await page.mouse.move(0, 0); await page.getByRole('tooltip').waitFor({state: 'detached'});
+      }
+      if (name === '记录规则') {
+        const saveCalls = await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'update_settings').length);
+        const checked = await visibleSection.getByRole('checkbox', {name: /记录剪贴板/}).isChecked();
+        await visibleSection.getByRole('button', {name: '记录剪贴板说明', exact: true}).click();
+        await page.getByRole('tooltip').waitFor();
+        assert.equal(await visibleSection.getByRole('checkbox', {name: /记录剪贴板/}).isChecked(), checked);
+        assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'update_settings').length), saveCalls);
+        await page.keyboard.press('Escape'); await page.getByRole('tooltip').waitFor({state: 'detached'});
+      }
     }
     const aboutSection = page.locator('.settings-section[aria-labelledby="settings-about-title"]');
     await aboutSection.getByText(`v${manifest.version}`, {exact: true}).waitFor();
@@ -303,11 +359,34 @@ try {
     assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'install_update').length), 0);
     await page.screenshot({path: resolve(output, `${profile.name}-settings-about.png`)});
     await page.getByRole('button', {name: '快捷键', exact: true}).click();
+    await page.getByRole('button', {name: '修改文件搜索快捷键', exact: true}).click();
+    await page.keyboard.press('Control+Shift+V');
+    await page.getByRole('button', {name: '保存文件搜索快捷键', exact: true}).click();
+    await page.locator('.settings-status.error').waitFor();
+    assert.equal(await page.evaluate(() => window.__uiFixture.settings.file_search_shortcut), 'Ctrl+Shift+F');
+    assert.equal(await page.evaluate(() => window.__uiFixture.settings.global_shortcut), 'Ctrl+Shift+V');
+    await page.locator('.shortcut-capture.capturing').focus();
+    await page.keyboard.press('Control+Alt+F');
+    await page.getByRole('button', {name: '保存文件搜索快捷键', exact: true}).click();
+    await page.locator('.settings-status.success').waitFor();
+    assert.equal(await page.evaluate(() => window.__uiFixture.settings.file_search_shortcut), 'Ctrl+Alt+F');
+    await page.screenshot({path: resolve(output, `${profile.name}-settings-shortcuts.png`)});
     await page.getByRole('button', {name: '修改', exact: true}).click();
     await page.locator('.shortcut-capture.capturing').waitFor();
     await page.getByRole('button', {name: '常规', exact: true}).click();
     await page.keyboard.press('Escape');
     await page.getByRole('button', {name: '剪贴板', exact: true}).waitFor();
+    await page.getByRole('button', {name: '打开设置', exact: true}).click();
+    await page.evaluate(() => window.__uiFixture.emit('open-file-search'));
+    await page.getByRole('textbox', {name: '搜索本机文件'}).waitFor();
+    assert.equal(await page.locator('.settings-shell').count(), 0);
+    await page.getByRole('button', {name: '打开设置', exact: true}).focus();
+    await page.evaluate(() => window.__uiFixture.emit('open-file-search'));
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '搜索本机文件');
+    await page.evaluate(() => window.__uiFixture.emit('open-clipboard'));
+    await page.getByRole('textbox', {name: '搜索剪贴板记录'}).waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '搜索剪贴板记录');
+    assert.equal(await page.getByRole('button', {name: '剪贴板', exact: true}).getAttribute('aria-pressed'), 'true');
     assert.equal(errors.length, 0, errors.join('\n'));
     console.log(`PASS ${profile.name}: settings navigation, save failure/retry, follow-system theme and no runtime errors`);
     await context.close();

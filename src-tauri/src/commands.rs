@@ -584,15 +584,17 @@ pub fn update_settings(
     next_settings: AppSettings,
 ) -> Result<AppSettings, String> {
     crate::diagnostics::info("command: update_settings");
-    let (current_shortcut, current_update_check_date) = {
+    let (current_shortcut, current_file_shortcut, current_update_check_date) = {
         let settings = state.settings.lock().map_err(|error| error.to_string())?;
         (
             settings.global_shortcut.clone(),
+            settings.file_search_shortcut.clone(),
             settings.last_update_check_date.clone(),
         )
     };
     let mut next_settings = next_settings;
     next_settings.global_shortcut = current_shortcut;
+    next_settings.file_search_shortcut = current_file_shortcut;
     next_settings.last_update_check_date = current_update_check_date;
     apply_autostart_setting(&app, next_settings.autostart_enabled)
         .map_err(|error| error.to_string())?;
@@ -739,18 +741,36 @@ pub fn set_global_shortcut(
     state: State<'_, AppState>,
     shortcut: String,
 ) -> Result<AppSettings, String> {
-    crate::diagnostics::info(format!("command: set_global_shortcut shortcut={shortcut}"));
-    crate::system::shortcuts::replace_shortcut(&app, &shortcut, state.current_shortcut.clone())
-        .map_err(|error| error.to_string())?;
+    set_workspace_shortcut(&app, &state, shortcut, crate::system::shortcuts::ShortcutTarget::Clipboard)
+}
 
-    let next_settings = {
-        let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
-        settings.global_shortcut = shortcut;
-        settings.clone()
+#[tauri::command]
+pub fn set_file_search_shortcut(app: AppHandle, state: State<'_, AppState>, shortcut: String) -> Result<AppSettings, String> {
+    set_workspace_shortcut(&app, &state, shortcut, crate::system::shortcuts::ShortcutTarget::Files)
+}
+
+fn set_workspace_shortcut(app: &AppHandle, state: &AppState, shortcut: String, target: crate::system::shortcuts::ShortcutTarget) -> Result<AppSettings, String> {
+    use crate::system::shortcuts::{ensure_distinct_shortcuts, replace_shortcut, ShortcutTarget};
+    let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
+    let (previous, other, registered) = match target {
+        ShortcutTarget::Clipboard => (&settings.global_shortcut, &settings.file_search_shortcut, state.current_shortcut.clone()),
+        ShortcutTarget::Files => (&settings.file_search_shortcut, &settings.global_shortcut, state.current_file_search_shortcut.clone()),
     };
-    next_settings
-        .save(&state.settings_path)
-        .map_err(|error| error.to_string())?;
+    ensure_distinct_shortcuts(&shortcut, other).map_err(|error| error.to_string())?;
+    replace_shortcut(app, &shortcut, registered.clone(), target).map_err(|error| format!("快捷键无法注册，可能已被占用：{error}"))?;
+    let mut next_settings = settings.clone();
+    match target {
+        ShortcutTarget::Clipboard => next_settings.global_shortcut = shortcut,
+        ShortcutTarget::Files => next_settings.file_search_shortcut = shortcut,
+    }
+    if let Err(error) = next_settings.save(&state.settings_path) {
+        if let Err(rollback_error) = replace_shortcut(app, previous, registered, target) {
+            return Err(format!("保存失败：{error}；快捷键恢复失败：{rollback_error}"));
+        }
+        return Err(format!("保存失败，已保留原快捷键：{error}"));
+    }
+
+    *settings = next_settings.clone();
     Ok(next_settings)
 }
 

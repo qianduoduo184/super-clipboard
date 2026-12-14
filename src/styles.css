@@ -83,8 +83,7 @@ body {
 .workspace-button { display: inline-flex; gap: 7px; align-items: center; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); color: var(--text); cursor: pointer; }
 .workspace-button:hover { background: var(--primary-soft); color: var(--primary); }
 .file-search-shell { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
-.file-engine-line { margin: 5px 0 0; font-size: 12px; color: var(--muted); }
-.file-scope-row { display: flex; align-items: center; gap: 8px; margin: 10px 0; color: var(--muted); }
+.file-scope-row { display: flex; align-items: center; gap: 8px; height: 36px; flex-shrink: 0; margin: 10px 0; color: var(--muted); }
 .file-scope-row select { flex: 1; min-width: 80px; }
 .file-search-shell select, .file-search-shell input[type="number"] { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px; min-width: 0; }
 .file-search-shell button:not(.icon-button):not(.file-result):not(.workspace-button) { cursor: pointer; }
@@ -237,6 +236,20 @@ p {
   gap: 8px;
 }
 
+.workspace-header { height: 56px; min-height: 56px; flex-shrink: 0; gap: 16px; }
+.workspace-header .title-group { min-width: 0; flex: 1; }
+.workspace-header .title-group > div:last-child { min-width: 0; }
+.workspace-header .app-mark, .workspace-header .toolbar-actions { flex-shrink: 0; }
+.workspace-header h1 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workspace-header .app-status { max-width: 100%; }
+.workspace-tabs { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: var(--control-radius); background: var(--panel-soft); }
+.workspace-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 102px; min-height: 28px; padding: 0 7px; border: 0; border-radius: 5px; color: var(--muted); background: transparent; font-size: 12px; }
+.workspace-tabs button:hover { color: var(--primary); background: var(--hover); }
+.workspace-tabs button.active { color: var(--primary); background: var(--primary-soft); font-weight: 600; }
+.workspace-search { flex-shrink: 0; }
+.search-clear-button { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border: 0; border-radius: 6px; color: var(--muted); background: transparent; }
+.search-clear-button:hover { color: var(--primary); background: var(--primary-soft); }
+
 .icon-button {
   width: 36px;
   height: 36px;
@@ -356,8 +369,9 @@ kbd {
   align-items: center;
   overflow-x: auto;
   gap: 8px;
-  margin-top: 12px;
-  padding-bottom: 1px;
+  height: 36px;
+  flex-shrink: 0;
+  margin: 10px 0;
 }
 
 .filter-chip {
@@ -402,7 +416,7 @@ kbd {
   display: grid;
   grid-template-columns: minmax(300px, 1fr) 4px minmax(360px, 1.12fr);
   gap: 0;
-  margin-top: 14px;
+  margin-top: 0;
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -864,6 +878,14 @@ pre {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.setting-row .setting-label { display: flex; align-items: center; gap: 6px; }
+.settings-tip { display: inline-flex; flex: 0 0 auto; font-weight: normal; }
+.settings-tip-trigger { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 5px; color: var(--muted); cursor: help; }
+.settings-tip-trigger:hover, .settings-tip-trigger:focus { color: var(--primary); background: var(--primary-soft); }
+.settings-tip-trigger:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.settings-tip-content { position: fixed; z-index: 2000; width: max-content; max-width: min(320px, calc(100vw - 24px)); padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--control-radius); background: var(--panel); color: var(--text); box-shadow: 0 5px 18px #0003; font-size: 12px; line-height: 1.6; font-weight: normal; overflow-wrap: anywhere; }
+.setting-row .setting-validation-error { color: var(--danger); white-space: normal; }
 
 .setting-row input:not([type="checkbox"]),
 .setting-row select {

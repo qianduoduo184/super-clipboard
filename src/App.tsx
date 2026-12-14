@@ -11,11 +11,7 @@ import {
   GripVertical,
   Heart,
   Image,
-  Pause,
   Pin,
-  Play,
-  Search,
-  Settings,
   SlidersHorizontal,
   Trash2,
   X,
@@ -38,6 +34,8 @@ import {
 import { applyThemeMode, getErrorMessage, mergeSettings, shouldCheckForUpdatesToday, toLocalDateString } from './lib/settings-model';
 import SettingsView from './features/settings/SettingsView';
 import ImagePreview from './components/ImagePreview';
+import WorkspaceHeader from './components/WorkspaceHeader';
+import WorkspaceSearch from './components/WorkspaceSearch';
 const FileSearchView = lazy(() => import('./features/file-search/FileSearchView'));
 import {
   advanceImageFallback,
@@ -194,12 +192,15 @@ function useDebouncedValue<T>(value: T, delay: number) {
 export default function App() {
   const [activeView, setActiveView] = useState<'clipboard' | 'files'>(() => import.meta.env.DEV && window.location.hash === '#files' ? 'files' : 'clipboard');
   const activeViewRef = useRef(activeView);
+  const [workspaceFocusRequest, setWorkspaceFocusRequest] = useState(0);
   activeViewRef.current = activeView;
   useEffect(() => {
     let disposed = false;
-    let unlisten: (() => void) | undefined;
-    void listen('open-clipboard', () => {setActiveView('clipboard'); setSettingsOpen(false);}).then(value => {if (disposed) value(); else unlisten = value;}).catch(() => {});
-    return () => {disposed = true; unlisten?.();};
+    const unlisteners: (() => void)[] = [];
+    for (const [event, view] of [['open-clipboard', 'clipboard'], ['open-file-search', 'files']] as const) {
+      void listen(event, () => {setActiveView(view); setSettingsOpen(false); setWorkspaceFocusRequest(value => value + 1);}).then(value => {if (disposed) value(); else unlisteners.push(value);}).catch(() => {});
+    }
+    return () => {disposed = true; unlisteners.forEach(unlisten => unlisten());};
   }, []);
   const [query, setQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
@@ -976,7 +977,7 @@ export default function App() {
     );
   }
 
-  if (activeView === 'files') return <Suspense fallback={<main className="app-shell"><p>正在加载文件搜索…</p></main>}><FileSearchView onBack={() => setActiveView('clipboard')} onSettings={() => setSettingsOpen(true)} /></Suspense>;
+  if (activeView === 'files') return <Suspense fallback={<main className="app-shell"><p>正在加载文件搜索…</p></main>}><FileSearchView onBack={() => setActiveView('clipboard')} onSettings={() => setSettingsOpen(true)} recording={recording} onRecordingChange={() => void handleRecordingChange(!recording)} focusRequest={workspaceFocusRequest} /></Suspense>;
 
   return (
     <main
@@ -988,51 +989,8 @@ export default function App() {
       }}
       onClick={() => setContextMenu(null)}
     >
-      <section className="toolbar">
-        <div className="title-group">
-          <div className="app-mark">
-            <Clipboard size={18} />
-          </div>
-          <div>
-            <h1>super-clipboard</h1>
-            <div className={`app-status ${statusTone}`}>
-              <span className="status-dot" aria-hidden="true" />
-              <p role="status" aria-live="polite">
-                {capacityStatus.blocked
-                  ? capacityStatus.message
-                  : recording
-                    ? statusMessage
-                    : '已暂停记录'}
-              </p>
-            </div>
-          </div>
-        </div>
-        <div className="toolbar-actions">
-          <button className="workspace-button" onClick={() => setActiveView('files')}><Search size={16} />文件搜索</button>
-          <button
-            className="icon-button"
-            title={recording ? '暂停记录' : '恢复记录'}
-            aria-label={recording ? '暂停记录' : '恢复记录'}
-            onClick={() => void handleRecordingChange(!recording)}
-          >
-            {recording ? <Pause size={17} /> : <Play size={17} />}
-          </button>
-          <button className="icon-button" title="设置" aria-label="打开设置" onClick={() => setSettingsOpen(true)}>
-            <Settings size={17} />
-          </button>
-        </div>
-      </section>
-
-      <section className="search-row">
-        <Search size={18} />
-        <input
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索剪贴板内容或文件名"
-          aria-label="搜索剪贴板记录"
-          autoFocus
-        />
-      </section>
+      <WorkspaceHeader view="clipboard" recording={recording} status={capacityStatus.blocked ? capacityStatus.message : recording ? statusMessage : '已暂停记录'} tone={statusTone} onViewChange={setActiveView} onRecordingChange={() => void handleRecordingChange(!recording)} onSettings={() => setSettingsOpen(true)} />
+      <WorkspaceSearch value={query} onChange={setQuery} label="搜索剪贴板记录" placeholder="搜索剪贴板内容或文件名" clearLabel="清空剪贴板搜索" focusRequest={workspaceFocusRequest} />
 
       <section className="filter-row" aria-label="剪贴板类型过滤">
         {filters.map((filter) => (

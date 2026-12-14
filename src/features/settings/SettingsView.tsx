@@ -7,6 +7,7 @@ import {
   getSettings,
   installUpdate,
   setGlobalShortcut,
+  setFileSearchShortcut,
   updateSettings,
   selectDirectory,
   migrateDirectory,
@@ -31,6 +32,11 @@ import {
 } from '../../lib/settings-model';
 import { getCurrentVersion } from '../../lib/version';
 import { getBackupFormat } from '../../lib/backup-model';
+import SettingsTip from '../../components/SettingsTip';
+
+function SettingsLabel({label, tip}: {label: string; tip: string}) {
+  return <strong className="setting-label">{label}<SettingsTip label={label} text={tip} /></strong>;
+}
 
 type SettingsViewProps = {
   recording: boolean;
@@ -54,7 +60,7 @@ export default function SettingsView({
   );
   const [status, setStatus] = useState('设置将在 Tauri 后端可用时自动同步');
   const [diagnostics, setDiagnostics] = useState<{ app_data_dir: string; log_path: string } | null>(null);
-  const [capturingShortcut, setCapturingShortcut] = useState(false);
+  const [capturingShortcut, setCapturingShortcut] = useState<'clipboard' | 'files' | null>(null);
   const [shortcutDraft, setShortcutDraft] = useState('');
   const [shortcutError, setShortcutError] = useState('');
   const [pendingDataDir, setPendingDataDir] = useState<string | null>(null);
@@ -134,35 +140,41 @@ export default function SettingsView({
     }
   }
 
-  async function saveShortcut(shortcut: string) {
+  async function saveShortcut(shortcut: string, target = capturingShortcut ?? 'clipboard') {
     if (!validateShortcut(shortcut)) {
       setShortcutError('快捷键必须包含修饰键和主键');
       return;
     }
 
+    if (savingRef.current) return;
+    savingRef.current = true;
+    setSavingSettings(true);
     setShortcutError('');
     try {
-      const savedSettings = await setGlobalShortcut(shortcut);
+      const savedSettings = await (target === 'files' ? setFileSearchShortcut(shortcut) : setGlobalShortcut(shortcut));
       const mergedSettings = mergeSettings(savedSettings);
       setSettings(mergedSettings);
       applyThemeMode(mergedSettings.theme_mode);
       onSettingsChanged(mergedSettings);
-      setCapturingShortcut(false);
+      setCapturingShortcut(null);
       setShortcutDraft('');
-      setStatus('快捷键已更新');
+      setStatus(target === 'files' ? '文件搜索快捷键已更新' : '快捷键已更新');
     } catch (error) {
-      setShortcutError(error instanceof Error ? error.message : String(error));
+      setShortcutError(getErrorMessage(error, '快捷键无法注册'));
       setStatus('快捷键注册失败，已保留原快捷键');
+    } finally {
+      savingRef.current = false;
+      setSavingSettings(false);
     }
   }
 
-  function handleShortcutCapture(event: KeyboardEvent<HTMLDivElement>) {
-    if (!capturingShortcut) return;
+  function handleShortcutCapture(event: KeyboardEvent<HTMLDivElement>, target: 'clipboard' | 'files') {
+    if (capturingShortcut !== target || savingRef.current) return;
     event.preventDefault();
     event.stopPropagation();
 
     if (event.key === 'Escape') {
-      setCapturingShortcut(false);
+      setCapturingShortcut(null);
       setShortcutDraft('');
       setShortcutError('');
       return;
@@ -234,7 +246,7 @@ export default function SettingsView({
     if (event.key === 'Escape') {
       event.preventDefault();
       if (capturingShortcut) {
-        setCapturingShortcut(false);
+        setCapturingShortcut(null);
         setShortcutDraft('');
         setShortcutError('');
       } else {
@@ -453,14 +465,13 @@ export default function SettingsView({
         {failedSettings && <button className="workspace-button" disabled={savingSettings} onClick={() => void saveSettings(failedSettings)}>重试保存</button>}
       </section>
 
-      <nav className="settings-navigation" aria-label="设置分组">{[{id: 'general', label: '常规'}, {id: 'history', label: '记录规则'}, {id: 'shortcuts', label: '快捷键'}, {id: 'storage', label: '备份与存储'}, {id: 'about', label: '诊断与关于'}].map(group => <button key={group.id} className={settingsSection === group.id ? 'active' : ''} aria-pressed={settingsSection === group.id} aria-controls={`settings-${group.id}-title`} onClick={() => {setCapturingShortcut(false); setShortcutDraft(''); setShortcutError(''); setSettingsSection(group.id); document.querySelector('.settings-list')?.scrollTo(0, 0);}}>{group.label}</button>)}</nav>
+      <nav className="settings-navigation" aria-label="设置分组">{[{id: 'general', label: '常规'}, {id: 'history', label: '记录规则'}, {id: 'shortcuts', label: '快捷键'}, {id: 'storage', label: '备份与存储'}, {id: 'about', label: '诊断与关于'}].map(group => <button key={group.id} className={settingsSection === group.id ? 'active' : ''} aria-pressed={settingsSection === group.id} aria-controls={`settings-${group.id}-title`} onClick={() => {setCapturingShortcut(null); setShortcutDraft(''); setShortcutError(''); setSettingsSection(group.id); document.querySelector('.settings-list')?.scrollTo(0, 0);}}>{group.label}</button>)}</nav>
       <fieldset className="settings-list" disabled={savingSettings} aria-busy={savingSettings}>
 <section className="settings-section" hidden={settingsSection !== 'general'} aria-labelledby="settings-general-title"><h2 id="settings-general-title" className="settings-section-title">常规</h2>
 <div className="setting-row theme-setting">
           <span className="setting-icon"><Sun size={18} /></span>
           <span>
-            <strong>主题</strong>
-            <small>选择亮色、暗色，或随 Windows 系统主题自动切换</small>
+            <SettingsLabel label="主题" tip="选择亮色、暗色，或随 Windows 系统主题自动切换" />
           </span>
           <div className="segmented-control theme-selector" role="group" aria-label="主题模式">
             <button
@@ -492,8 +503,7 @@ export default function SettingsView({
 <label className="setting-row">
           <span className="setting-icon"><Eye size={18} /></span>
           <span>
-            <strong>详情预览</strong>
-            <small>关闭后主界面只显示历史列表</small>
+            <SettingsLabel label="详情预览" tip="关闭后主界面只显示历史列表" />
           </span>
           <input
             type="checkbox"
@@ -506,8 +516,7 @@ export default function SettingsView({
 <label className="setting-row">
           <span className="setting-icon"><Power size={18} /></span>
           <span>
-            <strong>开机启动</strong>
-            <small>登录 Windows 后自动启动后台监听</small>
+            <SettingsLabel label="开机启动" tip="登录 Windows 后自动启动后台监听" />
           </span>
           <input
             type="checkbox"
@@ -522,8 +531,7 @@ export default function SettingsView({
 <label className="setting-row">
           <span className="setting-icon"><Power size={18} /></span>
           <span>
-            <strong>记录剪贴板</strong>
-            <small>关闭后不会写入新的历史记录</small>
+            <SettingsLabel label="记录剪贴板" tip="关闭后不会写入新的历史记录" />
           </span>
           <input
             type="checkbox"
@@ -536,8 +544,7 @@ export default function SettingsView({
 <label className="setting-row">
           <span className="setting-icon"><Database size={18} /></span>
           <span>
-            <strong>最大历史条数</strong>
-            <small>超过限制后自动清理非收藏记录</small>
+            <SettingsLabel label="最大历史条数" tip="超过限制后自动清理非收藏记录" />
           </span>
           <select
             value={settings.max_history_items}
@@ -554,8 +561,7 @@ export default function SettingsView({
 <label className="setting-row">
           <span className="setting-icon"><Shield size={18} /></span>
           <span>
-            <strong>最长保存时间</strong>
-            <small>默认记录全部内容，按保留时间清理</small>
+            <SettingsLabel label="最长保存时间" tip="默认记录全部内容，按保留时间清理" />
           </span>
           <select
             value={settings.retention_days}
@@ -572,8 +578,7 @@ export default function SettingsView({
 <div className="setting-row danger-setting">
           <span className="setting-icon"><Trash2 size={18} /></span>
           <span>
-            <strong>清空历史</strong>
-            <small>删除历史记录和未引用 blob 文件</small>
+            <SettingsLabel label="清空历史" tip="删除历史记录和未引用 blob 文件" />
           </span>
           <button className="danger-button" onClick={() => void handleClearHistory()}>
             清空
@@ -584,23 +589,23 @@ export default function SettingsView({
 <div className="setting-row shortcut-setting">
           <span className="setting-icon"><Keyboard size={18} /></span>
           <span>
-            <strong>全局快捷键</strong>
-            <small>{shortcutError || (capturingShortcut ? '按组合键，Enter 保存，Esc 取消' : '打开快速历史面板')}</small>
+            <SettingsLabel label="全局快捷键" tip={capturingShortcut === 'clipboard' ? '按组合键，Enter 保存，Esc 取消' : '打开剪贴板历史面板；按组合键，Enter 保存，Esc 取消'} />
+            {shortcutError && capturingShortcut === 'clipboard' && <small className="setting-validation-error" role="alert">{shortcutError}</small>}
           </span>
           <div
-            className={capturingShortcut ? 'shortcut-capture capturing' : 'shortcut-capture'}
+            className={capturingShortcut === 'clipboard' ? 'shortcut-capture capturing' : 'shortcut-capture'}
             tabIndex={0}
-            onKeyDown={handleShortcutCapture}
+            onKeyDown={event => handleShortcutCapture(event, 'clipboard')}
           >
-            <span>{shortcutDraft || settings.global_shortcut}</span>
-            {capturingShortcut ? (
+            <span>{capturingShortcut === 'clipboard' ? shortcutDraft || settings.global_shortcut : settings.global_shortcut}</span>
+            {capturingShortcut === 'clipboard' ? (
               <button onClick={() => void saveShortcut(shortcutDraft)} disabled={!validateShortcut(shortcutDraft)}>
                 保存
               </button>
             ) : (
               <button
                 onClick={(event) => {
-                  setCapturingShortcut(true);
+                  setCapturingShortcut('clipboard');
                   setShortcutDraft('');
                   setShortcutError('');
                   event.currentTarget.parentElement?.focus();
@@ -611,11 +616,21 @@ export default function SettingsView({
             )}
           </div>
         </div>
+<div className="setting-row shortcut-setting">
+          <span className="setting-icon"><Keyboard size={18} /></span>
+          <span>
+            <SettingsLabel label="文件搜索快捷键" tip={capturingShortcut === 'files' ? '按组合键，Enter 保存，Esc 取消' : '在任意应用中打开文件搜索；快捷键需与剪贴板不同'} />
+            {shortcutError && capturingShortcut === 'files' && <small className="setting-validation-error" role="alert">{shortcutError}</small>}
+          </span>
+          <div className={capturingShortcut === 'files' ? 'shortcut-capture capturing' : 'shortcut-capture'} tabIndex={0} onKeyDown={event => handleShortcutCapture(event, 'files')}>
+            <span>{capturingShortcut === 'files' ? shortcutDraft || settings.file_search_shortcut : settings.file_search_shortcut}</span>
+            {capturingShortcut === 'files' ? <button aria-label="保存文件搜索快捷键" disabled={!validateShortcut(shortcutDraft)} onClick={() => void saveShortcut(shortcutDraft, 'files')}>保存</button> : <button aria-label="修改文件搜索快捷键" onClick={event => {setCapturingShortcut('files'); setShortcutDraft(''); setShortcutError(''); event.currentTarget.parentElement?.focus();}}>修改</button>}
+          </div>
+        </div>
 <div className="setting-row shortcut-help">
           <span className="setting-icon"><Keyboard size={18} /></span>
           <span>
-            <strong>选择并粘贴</strong>
-            <small>在历史列表中选择条目后按下</small>
+            <SettingsLabel label="选择并粘贴" tip="在历史列表中选择条目后按下" />
           </span>
           <div className="shortcut-display">
             <kbd>Enter</kbd>
@@ -624,8 +639,7 @@ export default function SettingsView({
 <div className="setting-row shortcut-help">
           <span className="setting-icon"><Keyboard size={18} /></span>
           <span>
-            <strong>隐藏窗口</strong>
-            <small>关闭剪贴板面板返回工作区</small>
+            <SettingsLabel label="隐藏窗口" tip="关闭剪贴板面板返回工作区" />
           </span>
           <div className="shortcut-display">
             <kbd>ESC</kbd>
@@ -634,8 +648,7 @@ export default function SettingsView({
 <div className="setting-row shortcut-help">
           <span className="setting-icon"><Keyboard size={18} /></span>
           <span>
-            <strong>上下导航</strong>
-            <small>在历史列表中移动选择</small>
+            <SettingsLabel label="上下导航" tip="在历史列表中移动选择" />
           </span>
           <div className="shortcut-display">
             <kbd>↑</kbd>
@@ -647,8 +660,7 @@ export default function SettingsView({
 <div className="setting-row">
           <span className="setting-icon"><Download size={18} /></span>
           <span>
-            <strong>导出备份</strong>
-            <small>将剪贴板历史和图片流式导出为 ZIP 备份</small>
+            <SettingsLabel label="导出备份" tip="将剪贴板历史和图片流式导出为 ZIP 备份" />
           </span>
           <button onClick={handleExportBackup}>
             <Download size={14} style={{ marginRight: '4px' }} />
@@ -658,12 +670,8 @@ export default function SettingsView({
 <div className="setting-row">
           <span className="setting-icon"><Upload size={18} /></span>
           <span>
-            <strong>导入备份</strong>
-            <small>
-              {pendingBackup
-                ? `${getBackupFormat(pendingBackup.info)} · ${pendingBackup.info.itemCount} 条记录 (${new Date(pendingBackup.info.createdAt).toLocaleDateString()})`
-                : '从 ZIP 备份或旧版 JSON 备份恢复剪贴板历史'}
-            </small>
+            <SettingsLabel label="导入备份" tip="从 ZIP 备份或旧版 JSON 备份恢复剪贴板历史" />
+            {pendingBackup && <small>{`${getBackupFormat(pendingBackup.info)} · ${pendingBackup.info.itemCount} 条记录 (${new Date(pendingBackup.info.createdAt).toLocaleDateString()})`}</small>}
           </span>
           <div style={{ display: 'flex', gap: '6px' }}>
             {pendingBackup ? (
@@ -750,8 +758,7 @@ export default function SettingsView({
 <label className="setting-row">
           <span className="setting-icon"><Download size={18} /></span>
           <span>
-            <strong>自动检查更新</strong>
-            <small>每天第一次启动时检查 GitHub Release 更新</small>
+            <SettingsLabel label="自动检查更新" tip="每天第一次启动时检查 GitHub Release 更新" />
           </span>
           <input
             type="checkbox"
@@ -764,8 +771,7 @@ export default function SettingsView({
 <div className="setting-row">
           <span className="setting-icon"><Download size={18} /></span>
           <span>
-            <strong>手动检查更新</strong>
-            <small>发现新版本后确认再下载并安装</small>
+            <SettingsLabel label="手动检查更新" tip="发现新版本后确认再下载并安装" />
           </span>
           <button onClick={() => void handleManualUpdateCheck()}>
             检查

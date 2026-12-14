@@ -24,6 +24,7 @@ pub struct AppState {
     pub repository: Arc<Mutex<ClipboardRepository>>,
     pub settings: Arc<Mutex<AppSettings>>,
     pub current_shortcut: Arc<Mutex<Option<String>>>,
+    pub current_file_search_shortcut: Arc<Mutex<Option<String>>>,
     pub app_data_dir: PathBuf,
     pub settings_path: PathBuf,
     pub blob_dir: PathBuf,
@@ -168,6 +169,7 @@ fn main() {
             };
             let settings = Arc::new(Mutex::new(loaded_settings));
             let current_shortcut = Arc::new(Mutex::new(None));
+            let current_file_search_shortcut = Arc::new(Mutex::new(None));
             let capacity_status = Arc::new(Mutex::new(
                 storage::capacity::ClipboardCapacityStatus::default(),
             ));
@@ -203,6 +205,7 @@ fn main() {
                         repository: repository.clone(),
                         settings: settings.clone(),
                         current_shortcut: current_shortcut.clone(),
+                        current_file_search_shortcut: current_file_search_shortcut.clone(),
                         app_data_dir: app_data.clone(),
                         settings_path: settings_path.clone(),
                         blob_dir: blob_dir.clone(),
@@ -246,12 +249,20 @@ fn main() {
                 app.handle(),
                 &startup_shortcut,
                 current_shortcut,
+                system::shortcuts::ShortcutTarget::Clipboard,
             ) {
                 diagnostics::error(format!(
                     "setup: global shortcut registration failed: {error}"
                 ));
             } else {
                 diagnostics::info("setup: global shortcut registered");
+            }
+
+            let file_shortcut = startup_settings.file_search_shortcut;
+            let file_registration = system::shortcuts::ensure_distinct_shortcuts(&file_shortcut, &startup_shortcut)
+                .and_then(|()| system::shortcuts::register_shortcut(app.handle(), &file_shortcut, current_file_search_shortcut, system::shortcuts::ShortcutTarget::Files));
+            if let Err(error) = file_registration {
+                diagnostics::error(format!("setup: file search shortcut registration failed: {error}"));
             }
 
             diagnostics::info("setup: completed");
@@ -274,6 +285,7 @@ fn main() {
             commands::get_clipboard_status,
             commands::update_settings,
             commands::set_global_shortcut,
+            commands::set_file_search_shortcut,
             commands::clear_history,
             commands::get_diagnostics,
             commands::check_update,

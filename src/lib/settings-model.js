@@ -6,6 +6,7 @@ export function createDefaultSettings() {
     max_history_items: 10000,
     retention_days: 30,
     global_shortcut: 'Ctrl+Shift+V',
+    file_search_shortcut: 'Ctrl+Shift+F',
     autostart_enabled: false,
     preview_enabled: true,
     theme_mode: 'light',
