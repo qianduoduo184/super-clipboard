@@ -82,6 +82,7 @@ try {
           }
           if (command === 'update_file_search_settings') {state.settings.file_search = structuredClone(args.options); return args.options;}
           if (command === 'get_diagnostics') return {app_data_dir: 'C:\\UI Test', log_path: 'C:\\UI Test\\app.log'};
+          if (command === 'check_update') return {available: false};
           if (command === 'plugin:app|version') return version;
           if (command === 'get_clipboard_status') return {blocked: false, message: '', required_additional: 0, revision: 0};
           if (command === 'search_items') return {items: records.filter(item => !args.query || item.preview.includes(args.query)), next_cursor: null};
@@ -239,6 +240,9 @@ try {
     await page.getByRole('button', {name: '图片', exact: true}).click(); await page.getByRole('combobox', {name: '图片缩放'}).waitFor();
     await page.getByRole('button', {name: '打开设置', exact: true}).click();
     await page.getByRole('button', {name: '跟随系统', exact: true}).waitFor();
+    const generalSection = page.locator('.settings-section[aria-labelledby="settings-general-title"]');
+    assert.equal(await generalSection.getByText('自动检查更新', {exact: true}).count(), 0);
+    assert.equal(await generalSection.getByText('手动检查更新', {exact: true}).count(), 0);
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), profile.colorScheme);
     await page.evaluate(() => {window.__uiFixture.failSave = true; window.__uiFixture.delaySave = 120;});
     await page.getByRole('button', {name: '亮色', exact: true}).click();
@@ -281,6 +285,23 @@ try {
       await page.locator('.settings-section:not([hidden])').getByText(text, {exact: true}).first().waitFor();
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     }
+    const aboutSection = page.locator('.settings-section[aria-labelledby="settings-about-title"]');
+    await aboutSection.getByText(`v${manifest.version}`, {exact: true}).waitFor();
+    await aboutSection.getByText('自动检查更新', {exact: true}).waitFor();
+    await aboutSection.getByText('手动检查更新', {exact: true}).waitFor();
+    const automaticUpdate = aboutSection.getByRole('checkbox', {name: /自动检查更新/});
+    await automaticUpdate.click(); await page.locator('.settings-status.success').waitFor();
+    assert.equal(await automaticUpdate.isChecked(), true);
+    assert.equal(await page.evaluate(() => window.__uiFixture.settings.auto_update_enabled), true);
+    await page.getByRole('button', {name: '常规', exact: true}).click();
+    await page.getByRole('button', {name: '诊断与关于', exact: true}).click();
+    assert.equal(await automaticUpdate.isChecked(), true);
+    const updateDialog = new Promise(resolveDialog => page.once('dialog', async dialog => {const message = dialog.message(); await dialog.accept(); resolveDialog(message);}));
+    await aboutSection.getByRole('button', {name: '检查', exact: true}).click();
+    assert.ok((await updateDialog).includes(`当前已是最新版本（v${manifest.version}）`));
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'check_update').length), 1);
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'install_update').length), 0);
+    await page.screenshot({path: resolve(output, `${profile.name}-settings-about.png`)});
     await page.getByRole('button', {name: '快捷键', exact: true}).click();
     await page.getByRole('button', {name: '修改', exact: true}).click();
     await page.locator('.shortcut-capture.capturing').waitFor();

@@ -517,30 +517,6 @@ export default function SettingsView({
             }
           />
         </label>
-<label className="setting-row">
-          <span className="setting-icon"><Download size={18} /></span>
-          <span>
-            <strong>自动检查更新</strong>
-            <small>每天第一次启动时检查 GitHub Release 更新</small>
-          </span>
-          <input
-            type="checkbox"
-            checked={settings.auto_update_enabled}
-            onChange={(event) =>
-              void saveSettings(updateSettingValue(settings, 'auto_update_enabled', event.target.checked))
-            }
-          />
-        </label>
-<div className="setting-row">
-          <span className="setting-icon"><Download size={18} /></span>
-          <span>
-            <strong>手动检查更新</strong>
-            <small>发现新版本后确认再下载并安装</small>
-          </span>
-          <button onClick={() => void handleManualUpdateCheck()}>
-            检查
-          </button>
-        </div>
 </section>
 <section className="settings-section" hidden={settingsSection !== 'history'} aria-labelledby="settings-history-title"><h2 id="settings-history-title" className="settings-section-title">记录规则</h2>
 <label className="setting-row">
@@ -770,6 +746,30 @@ export default function SettingsView({
             <strong>版本</strong>
             <small>{appVersion || '加载中...'}</small>
           </span>
+        </div>
+<label className="setting-row">
+          <span className="setting-icon"><Download size={18} /></span>
+          <span>
+            <strong>自动检查更新</strong>
+            <small>每天第一次启动时检查 GitHub Release 更新</small>
+          </span>
+          <input
+            type="checkbox"
+            checked={settings.auto_update_enabled}
+            onChange={(event) =>
+              void saveSettings(updateSettingValue(settings, 'auto_update_enabled', event.target.checked))
+            }
+          />
+        </label>
+<div className="setting-row">
+          <span className="setting-icon"><Download size={18} /></span>
+          <span>
+            <strong>手动检查更新</strong>
+            <small>发现新版本后确认再下载并安装</small>
+          </span>
+          <button onClick={() => void handleManualUpdateCheck()}>
+            检查
+          </button>
         </div>
 </section>
       </fieldset>

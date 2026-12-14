@@ -47,3 +47,11 @@
 页面检查运行实际构建出的 React 与 CSS，使用隔离的 Tauri 命令样本；文件打开、剪贴板写入和删除仅记录调用，不操作用户数据。真实 Everything 验证由 Rust 集成测试另行执行，页面样本显示的耗时不作为性能测试结果。
 
 截图位于 `.tmp/ui-checks/`，文件名为 `<profile>-clipboard.png`、`<profile>-files.png` 和 `<profile>-settings.png`。`profile` 分别为 `default-light`、`default-dark`、`minimum-light`、`minimum-dark`，共 12 张，由 `scripts/verify-ui.mjs` 生成。GitHub CI 已加入页面回归检查。
+
+## 2026-12-14 设置分组调整
+
+「常规」中的自动检查更新和手动检查更新移至「诊断与关于」，紧接版本信息，原有保存与更新行为保留。「常规」保留主题、详情预览和开机启动。
+
+页面回归覆盖更新入口所在分组、当前版本展示、自动更新开关保存及切换分组后保留选择、手动检查更新调用与结果提示。新增四组 `<profile>-settings-about.png` 截图。
+
+`npm run ci:frontend`（72 项测试及类型检查）、`npm run test:ui`（四组页面回归及前端构建）和 `git diff --check` 均通过。

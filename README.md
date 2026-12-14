@@ -2,7 +2,7 @@
 
 super-clipboard 是一个 Windows 优先、高性能、独立运行的剪贴板管理应用。通过「点击即粘贴」的交互模式，实现快速访问剪贴板历史并自动粘贴到当前应用。
 
-**当前仓库版本：v1.1.11**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
+**当前仓库版本：v1.1.12**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
 
 [![Release](https://img.shields.io/github/v/release/qianduoduo184/super-clipboard)](https://github.com/qianduoduo184/super-clipboard/releases)
 [![CI](https://github.com/qianduoduo184/super-clipboard/actions/workflows/ci.yml/badge.svg)](https://github.com/qianduoduo184/super-clipboard/actions)
@@ -42,7 +42,7 @@ super-clipboard 是一个 Windows 优先、高性能、独立运行的剪贴板�
 - 全局快捷键唤醒（可自定义）
 - 开机自启动配置
 - 主题切换（亮色/暗色/跟随系统）；选择「跟随系统」时随 Windows 当前主题及后续切换自动更新
-- 手动检查更新；启用自动检查后，每日首次启动检查 GitHub Release（配置备用镜像地址）
+- 在「设置 → 诊断与关于」统一查看版本、手动检查更新及启用自动检查；启用后每日首次启动检查 GitHub Release（配置备用镜像地址）
 - 自动安装更新需要 Release 提供签名更新产物
 
 ### 🔒 安全与隐私
@@ -201,7 +201,7 @@ npm run tauri build
 - 历史面板失焦自动隐藏并清空搜索，设置页保持打开
 - 图片预览与时间戳垂直布局，避免重叠
 - 显示来源应用、时间和大小；设置页提供运行日志路径
-- 设置页提供常规、记录规则、快捷键、备份与存储、诊断与关于分组；保存失败时恢复已保存的设置并支持重试
+- 设置页提供常规、记录规则、快捷键、备份与存储、诊断与关于分组；版本与更新入口集中在「诊断与关于」，保存失败时恢复已保存的设置并支持重试
 
 **质量保障**
 - 前端使用 Node 原生测试，覆盖模型映射、分页、虚拟列表、设置和备份等逻辑
@@ -315,7 +315,7 @@ chore: 构建/工具链相关
 
 ## 版本历史
 
-### v1.1.11（当前仓库版本）
+### v1.1.12（当前仓库版本）
 
 以下是当前版本的能力概览，包含已有能力和本次新增功能：
 
@@ -326,6 +326,7 @@ chore: 构建/工具链相关
 - Everything 文件搜索页、目录及文件分类筛选、分页排序和本地内容预览
 - 页面优化：折叠文件信息、独立预览、可调分栏、紧凑列表、图片/PDF 放大查看、设置分组和失败恢复
 - 新增跟随 Windows 系统主题，并支持系统主题变化后自动更新
+- 版本信息、自动检查更新和手动检查更新统一放在「设置 → 诊断与关于」
 
 ### v1.0.7 (2026-06-25)
 - 🔒 修复 4 个关键安全漏洞
