@@ -238,6 +238,20 @@ pub(super) fn parse_results(bytes: &[u8], limit: u32) -> Result<RawPage, String>
 mod tests {
     use super::*;
     #[test]
+    fn custom_executable_path_survives_restart_and_overrides_automatic_detection() {
+        let root = std::env::temp_dir().join(format!("super-clipboard-custom-engine-{}", uuid::Uuid::new_v4()));
+        let folder = root.join("自定义安装 with spaces");
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("Everything.exe");
+        std::fs::write(&program, b"path resolution fixture").unwrap();
+        let mut settings = crate::system::settings::AppSettings::default();
+        settings.file_search.everything_path = Some(program.to_string_lossy().into_owned());
+        settings.save(&root.join("settings.json")).unwrap();
+        let restored = crate::system::settings::AppSettings::load(&root.join("settings.json")).unwrap();
+        assert_eq!(executable(restored.file_search.everything_path.as_deref()), Some(program));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn malformed_ipc_is_rejected() {
         assert!(parse_results(&[], 50).is_err());
         let mut b = vec![0; 28];

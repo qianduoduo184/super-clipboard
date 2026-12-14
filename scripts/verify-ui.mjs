@@ -66,7 +66,7 @@ try {
         {id: 'image-1', hash: 'image-1', item_type: 'image', preview: '长条截图', content_path: 'fixture.png', thumbnail_path: 'fixture.png', source_app: 'Paint.exe', size_bytes: 4000},
         {id: 'text-2', hash: 'text-2', item_type: 'text', preview: '第二条文本记录', content: '第二条文本记录的完整内容', source_app: 'Notepad.exe', size_bytes: 40},
       ].map(item => ({favorite: false, pinned: false, created_at: Date.now() * 1000, updated_at: Date.now() * 1000, ...item}));
-      const state = window.__uiFixture = {settings: structuredClone(defaults), failSave: false, partialSave: false, delaySave: 0, calls: [], files: new Map(), listeners: {}};
+      const state = window.__uiFixture = {settings: structuredClone(defaults), failSave: false, partialSave: false, delaySave: 0, failFileSettings: false, selectedEverythingPath: 'D:\\Portable Tools\\Everything\\Everything.exe', calls: [], files: new Map(), listeners: {}};
       state.emit = event => {const listener = state.listeners[event]; if (!listener) throw new Error(`No listener for ${event}`); window[`_${listener.handler}`]({event, id: listener.id, payload: null});};
       let callbackId = 0;
       window.__TAURI_INTERNALS__ = {
@@ -81,7 +81,12 @@ try {
             if (state.failSave) {if (state.partialSave) state.settings = structuredClone(args.nextSettings); throw new Error('测试保存失败');}
             state.settings = structuredClone(args.nextSettings); return structuredClone(state.settings);
           }
-          if (command === 'update_file_search_settings') {state.settings.file_search = structuredClone(args.options); return args.options;}
+          if (command === 'update_file_search_settings') {
+            if (state.failFileSettings) throw new Error('测试路径保存失败');
+            if (args.options.everything_path && !/^[A-Za-z]:\\.*\\Everything\.exe$/i.test(args.options.everything_path)) throw new Error('请选择已安装的 Everything.exe');
+            state.settings.file_search = structuredClone(args.options); return args.options;
+          }
+          if (command === 'select_everything_executable') return state.selectedEverythingPath;
           if (command === 'get_diagnostics') return {app_data_dir: 'C:\\UI Test', log_path: 'C:\\UI Test\\app.log'};
           if (command === 'check_update') return {available: false};
           if (command === 'set_global_shortcut' || command === 'set_file_search_shortcut') {
@@ -96,7 +101,7 @@ try {
           if (command === 'get_item_detail') return records.find(item => item.id === args.id) ?? null;
           if (command === 'delete_item') {const index = records.findIndex(item => item.id === args.id); if (index >= 0) records.splice(index, 1); return;}
           if (command === 'select_directory') return 'C:\\UI Test';
-          if (command === 'get_file_search_status') return {state: 'ready', exePath: 'C:\\Everything.exe', version: '1.4.1', indexReady: true, fastSorts: ['modified_desc', 'modified_asc', 'name_asc', 'name_desc', 'size_desc', 'path_asc'], message: '已连接 Everything'};
+          if (command === 'get_file_search_status') return {state: 'ready', exePath: state.settings.file_search.everything_path || 'C:\\Everything.exe', version: '1.4.1', indexReady: true, fastSorts: ['modified_desc', 'modified_asc', 'name_asc', 'name_desc', 'size_desc', 'path_asc'], message: '已连接 Everything'};
           if (command === 'search_files') {
             const request = args.request; const extension = request.category === 'images' ? 'svg' : request.category === 'excel' ? 'xlsx' : request.category === 'txt' ? 'txt' : request.category === 'word' ? 'docx' : request.category === 'ppt' ? 'pptx' : request.category === 'archives' ? 'zip' : 'pdf';
             const items = Array.from({length: Math.min(50, 120 - request.offset)}, (_, row) => {
@@ -260,6 +265,8 @@ try {
     await page.getByRole('button', {name: '打开设置', exact: true}).click();
     await page.getByRole('button', {name: '跟随系统', exact: true}).waitFor();
     const generalSection = page.locator('.settings-section[aria-labelledby="settings-general-title"]');
+    const everythingPath = generalSection.getByRole('textbox', {name: 'Everything 程序路径', exact: true});
+    assert.equal(await everythingPath.count(), 1);
     assert.equal(await generalSection.getByText('自动检查更新', {exact: true}).count(), 0);
     assert.equal(await generalSection.getByText('手动检查更新', {exact: true}).count(), 0);
     assert.equal(await generalSection.locator('small').count(), 0);
@@ -281,6 +288,36 @@ try {
     await themeTip.focus(); await page.getByRole('tooltip').waitFor();
     await page.getByRole('button', {name: '常规', exact: true}).focus();
     await page.mouse.move(0, 0); await page.getByRole('tooltip').waitFor({state: 'detached'});
+    const previousFileSettings = await page.evaluate(() => structuredClone(window.__uiFixture.settings.file_search));
+    await everythingPath.fill('"E:\\Tools with spaces\\Everything.exe"');
+    await generalSection.getByRole('button', {name: '保存 Everything 路径', exact: true}).click();
+    await page.locator('.settings-status.success').waitFor();
+    assert.equal(await everythingPath.inputValue(), 'E:\\Tools with spaces\\Everything.exe');
+    assert.deepEqual(await page.evaluate(() => window.__uiFixture.settings.file_search), {...previousFileSettings, everything_path: 'E:\\Tools with spaces\\Everything.exe'});
+    await generalSection.getByRole('button', {name: '选择 Everything 程序', exact: true}).click();
+    await page.locator('.settings-status.success').waitFor();
+    assert.equal(await everythingPath.inputValue(), 'D:\\Portable Tools\\Everything\\Everything.exe');
+    await everythingPath.fill('D:\\Tools\\Other.exe');
+    await generalSection.getByRole('button', {name: '保存 Everything 路径', exact: true}).click();
+    await page.locator('.settings-status.error').waitFor();
+    assert.equal(await everythingPath.inputValue(), 'D:\\Portable Tools\\Everything\\Everything.exe');
+    await page.evaluate(() => {window.__uiFixture.failFileSettings = true;});
+    await everythingPath.fill('F:\\Everything\\Everything.exe');
+    await generalSection.getByRole('button', {name: '保存 Everything 路径', exact: true}).click();
+    await page.locator('.settings-status.error').waitFor();
+    assert.equal(await everythingPath.inputValue(), 'D:\\Portable Tools\\Everything\\Everything.exe');
+    await page.evaluate(() => {window.__uiFixture.failFileSettings = false;});
+    const fileSettingsCalls = await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'update_file_search_settings').length);
+    await page.evaluate(() => {window.__uiFixture.selectedEverythingPath = null;});
+    await generalSection.getByRole('button', {name: '选择 Everything 程序', exact: true}).click();
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'update_file_search_settings').length), fileSettingsCalls);
+    await generalSection.getByRole('button', {name: '自动检测 Everything', exact: true}).click();
+    await page.locator('.settings-status.success').waitFor();
+    assert.equal(await everythingPath.inputValue(), '');
+    assert.equal(await page.evaluate(() => window.__uiFixture.settings.file_search.everything_path), null);
+    await page.evaluate(() => {window.__uiFixture.selectedEverythingPath = 'D:\\Portable Tools\\Everything\\Everything.exe';});
+    await generalSection.getByRole('button', {name: '选择 Everything 程序', exact: true}).click();
+    await page.locator('.settings-status.success').waitFor();
     assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), profile.colorScheme);
     await page.evaluate(() => {window.__uiFixture.failSave = true; window.__uiFixture.delaySave = 120;});
     await page.getByRole('button', {name: '亮色', exact: true}).click();

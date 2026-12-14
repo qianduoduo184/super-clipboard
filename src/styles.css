@@ -886,6 +886,8 @@ pre {
 .settings-tip-trigger:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .settings-tip-content { position: fixed; z-index: 2000; width: max-content; max-width: min(320px, calc(100vw - 24px)); padding: 9px 12px; border: 1px solid var(--border); border-radius: var(--control-radius); background: var(--panel); color: var(--text); box-shadow: 0 5px 18px #0003; font-size: 12px; line-height: 1.6; font-weight: normal; overflow-wrap: anywhere; }
 .setting-row .setting-validation-error { color: var(--danger); white-space: normal; }
+.everything-path-input { margin-top: 7px; font-size: 12px; }
+.everything-path-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 
 .setting-row input:not([type="checkbox"]),
 .setting-row select {

@@ -8,6 +8,9 @@ import {
   installUpdate,
   setGlobalShortcut,
   setFileSearchShortcut,
+  getFileSearchStatus,
+  selectEverythingExecutable,
+  updateFileSearchSettings,
   updateSettings,
   selectDirectory,
   migrateDirectory,
@@ -33,6 +36,7 @@ import {
 import { getCurrentVersion } from '../../lib/version';
 import { getBackupFormat } from '../../lib/backup-model';
 import SettingsTip from '../../components/SettingsTip';
+import {defaultFileSearchSettings} from '../../lib/file-search-model';
 
 function SettingsLabel({label, tip}: {label: string; tip: string}) {
   return <strong className="setting-label">{label}<SettingsTip label={label} text={tip} /></strong>;
@@ -71,6 +75,10 @@ export default function SettingsView({
   const [settingsSection, setSettingsSection] = useState('general');
   const savingRef = useRef(false);
   const [failedSettings, setFailedSettings] = useState<AppSettings | null>(null);
+  const [everythingPathDraft, setEverythingPathDraft] = useState('');
+  const [detectedEverythingPath, setDetectedEverythingPath] = useState<string | null>(null);
+  const [choosingEverything, setChoosingEverything] = useState(false);
+  const choosingEverythingRef = useRef(false);
 
   useEffect(() => {
     getCurrentVersion().then(setAppVersion).catch(() => setAppVersion('未知版本'));
@@ -83,6 +91,7 @@ export default function SettingsView({
         if (ignore) return;
         const nextSettings = mergeSettings(backendSettings);
         setSettings(nextSettings);
+        setEverythingPathDraft(nextSettings.file_search?.everything_path ?? '');
         applyThemeMode(nextSettings.theme_mode);
         onRecordingLoaded(nextSettings.recording_enabled);
         onSettingsChanged(nextSettings);
@@ -102,6 +111,8 @@ export default function SettingsView({
         if (ignore) return;
         setDiagnostics(null);
       });
+
+    getFileSearchStatus().then(engine => {if (!ignore) setDetectedEverythingPath(engine.exePath);}).catch(() => {});
 
     return () => {
       ignore = true;
@@ -137,6 +148,47 @@ export default function SettingsView({
     } finally {
       savingRef.current = false;
       setSavingSettings(false);
+    }
+  }
+
+  async function saveEverythingPath(value: string | null) {
+    if (savingRef.current) return;
+    let path = value?.trim() ?? '';
+    if (path.startsWith('"') && path.endsWith('"')) path = path.slice(1, -1).trim();
+    savingRef.current = true;
+    setSavingSettings(true);
+    setStatus('正在保存 Everything 程序路径…');
+    try {
+      const latest = mergeSettings(await getSettings());
+      const fileSearch = await updateFileSearchSettings({...defaultFileSearchSettings(), ...latest.file_search, everything_path: path || null});
+      const next = {...latest, file_search: fileSearch};
+      setSettings(next);
+      setEverythingPathDraft(fileSearch.everything_path ?? '');
+      onSettingsChanged(next);
+      const engine = await getFileSearchStatus().catch(() => null);
+      if (engine) setDetectedEverythingPath(engine.exePath);
+      setStatus(fileSearch.everything_path ? 'Everything 程序路径已保存' : '已恢复自动检测 Everything 安装位置');
+    } catch (error) {
+      setEverythingPathDraft(settings.file_search?.everything_path ?? '');
+      setStatus(`保存失败：${getErrorMessage(error, 'Everything 程序路径无法保存')}，已保留原配置`);
+    } finally {
+      savingRef.current = false;
+      setSavingSettings(false);
+    }
+  }
+
+  async function chooseEverythingPath() {
+    if (savingRef.current || choosingEverythingRef.current) return;
+    choosingEverythingRef.current = true;
+    setChoosingEverything(true);
+    try {
+      const path = await selectEverythingExecutable();
+      if (path) await saveEverythingPath(path);
+    } catch (error) {
+      setStatus(`无法选择 Everything 程序：${getErrorMessage(error, '文件选择器不可用')}`);
+    } finally {
+      choosingEverythingRef.current = false;
+      setChoosingEverything(false);
     }
   }
 
@@ -466,7 +518,7 @@ export default function SettingsView({
       </section>
 
       <nav className="settings-navigation" aria-label="设置分组">{[{id: 'general', label: '常规'}, {id: 'history', label: '记录规则'}, {id: 'shortcuts', label: '快捷键'}, {id: 'storage', label: '备份与存储'}, {id: 'about', label: '诊断与关于'}].map(group => <button key={group.id} className={settingsSection === group.id ? 'active' : ''} aria-pressed={settingsSection === group.id} aria-controls={`settings-${group.id}-title`} onClick={() => {setCapturingShortcut(null); setShortcutDraft(''); setShortcutError(''); setSettingsSection(group.id); document.querySelector('.settings-list')?.scrollTo(0, 0);}}>{group.label}</button>)}</nav>
-      <fieldset className="settings-list" disabled={savingSettings} aria-busy={savingSettings}>
+      <fieldset className="settings-list" disabled={savingSettings || choosingEverything} aria-busy={savingSettings || choosingEverything}>
 <section className="settings-section" hidden={settingsSection !== 'general'} aria-labelledby="settings-general-title"><h2 id="settings-general-title" className="settings-section-title">常规</h2>
 <div className="setting-row theme-setting">
           <span className="setting-icon"><Sun size={18} /></span>
@@ -526,6 +578,18 @@ export default function SettingsView({
             }
           />
         </label>
+<div className="setting-row everything-path-setting">
+          <span className="setting-icon"><FolderOpen size={18} /></span>
+          <span>
+            <SettingsLabel label="Everything 程序" tip="指定本机 Everything.exe 的完整路径，支持不同安装目录或便携版。选择后保存，也可手动输入并保存；自动检测会清除自定义路径。" />
+            <input className="everything-path-input" aria-label="Everything 程序路径" title={everythingPathDraft || detectedEverythingPath || '自动检测安装位置'} placeholder={detectedEverythingPath || '自动检测安装位置'} value={everythingPathDraft} onChange={event => setEverythingPathDraft(event.target.value)} onKeyDown={event => {if (event.key === 'Enter') {event.preventDefault(); event.stopPropagation(); void saveEverythingPath(everythingPathDraft);}}} />
+          </span>
+          <div className="everything-path-actions">
+            <button aria-label="选择 Everything 程序" onClick={() => void chooseEverythingPath()}>选择</button>
+            <button aria-label="保存 Everything 路径" onClick={() => void saveEverythingPath(everythingPathDraft)}>保存</button>
+            <button aria-label="自动检测 Everything" onClick={() => void saveEverythingPath(null)}>自动检测</button>
+          </div>
+        </div>
 </section>
 <section className="settings-section" hidden={settingsSection !== 'history'} aria-labelledby="settings-history-title"><h2 id="settings-history-title" className="settings-section-title">记录规则</h2>
 <label className="setting-row">

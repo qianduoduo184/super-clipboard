@@ -18,6 +18,8 @@ test('settings feedback distinguishes failures and pending work from saved setti
   assert.equal(settingsStatusTone('正在保存设置…'), 'pending');
   assert.equal(settingsStatusTone('设置已保存'), 'success');
   assert.equal(settingsStatusTone('设置已从本地配置载入'), 'success');
+  assert.equal(settingsStatusTone('Everything 程序路径已保存'), 'success');
+  assert.equal(settingsStatusTone('已恢复自动检测 Everything 安装位置'), 'success');
   assert.equal(settingsStatusTone('保存失败：磁盘空间不足，当前设置未更改'), 'error');
   assert.equal(settingsStatusTone('未连接 Tauri 后端，当前为本地预览设置'), 'warning');
   assert.equal(settingsStatusTone('已取消导入'), 'neutral');

@@ -2,7 +2,7 @@
 
 super-clipboard 是一个 Windows 优先、高性能、独立运行的剪贴板管理应用。通过「点击即粘贴」的交互模式，实现快速访问剪贴板历史并自动粘贴到当前应用。
 
-**当前仓库版本：v1.1.13**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
+**当前仓库版本：v1.1.14**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
 
 [![Release](https://img.shields.io/github/v/release/qianduoduo184/super-clipboard)](https://github.com/qianduoduo184/super-clipboard/releases)
 [![CI](https://github.com/qianduoduo184/super-clipboard/actions/workflows/ci.yml/badge.svg)](https://github.com/qianduoduo184/super-clipboard/actions)
@@ -59,6 +59,8 @@ super-clipboard 是一个 Windows 优先、高性能、独立运行的剪贴板�
 ### 文件搜索（Everything）
 
 点击主窗口右上角的「文件搜索」，进入与剪贴板并列的本地文件搜索页。需要在 Windows 上安装并运行 [Everything 1.4.1 或更高版本](https://www.voidtools.com/downloads/)；应用复用它的索引，不另建文件数据库。未运行时可点击「启动 Everything」，也可选择已安装的 `Everything.exe`。
+
+在「设置 → 常规 → Everything 程序」可输入完整路径后保存，或点击「选择」指定 `Everything.exe`。支持其他磁盘、不同安装目录及便携版位置；配置保存到本机，重启后继续使用。点击「自动检测」可清除自定义路径，恢复检测本机安装位置。
 
 - **搜索**：支持 Everything 多关键词、通配符和搜索表达式；目录筛选包含子目录，最近十个目录可快速切换。
 - **类型**：全部、文件夹、Word、PPT、Excel、PDF、TXT、图片和压缩文件。
@@ -318,7 +320,7 @@ chore: 构建/工具链相关
 
 ## 版本历史
 
-### v1.1.13（当前仓库版本）
+### v1.1.14（当前仓库版本）
 
 以下是当前版本的能力概览，包含已有能力和本次新增功能：
 
@@ -331,6 +333,7 @@ chore: 构建/工具链相关
 - 新增跟随 Windows 系统主题，并支持系统主题变化后自动更新
 - 版本信息、自动检查更新和手动检查更新统一放在「设置 → 诊断与关于」
 - 文件搜索增加独立全局快捷键，两个工作区统一页头、搜索框和内容起点；设置备注改为悬停与键盘提示
+- 常规设置提供 Everything 程序路径配置，支持手动输入、选择程序和恢复自动检测
 
 ### v1.0.7 (2026-06-25)
 - 🔒 修复 4 个关键安全漏洞

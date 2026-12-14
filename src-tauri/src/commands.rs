@@ -74,11 +74,18 @@ pub fn open_everything_download(app:AppHandle)->Result<(),String>{
 }
 #[tauri::command]
 pub fn update_file_search_settings(state:State<'_,AppState>,mut options:crate::system::settings::FileSearchSettings)->Result<crate::system::settings::FileSearchSettings,String>{
-    if let Some(path)=options.everything_path.as_deref(){if !Path::new(path).is_file() || !Path::new(path).file_name().is_some_and(|p|p.to_string_lossy().eq_ignore_ascii_case("Everything.exe")){return Err("请选择已安装的 Everything.exe".into());}}
+    if let Some(path)=options.everything_path.as_deref(){validate_everything_executable(Path::new(path))?;}
     options.recent_dirs.retain(|p|Path::new(p).is_absolute() && !p.contains('\0'));options.recent_dirs.truncate(10);
     let mut settings=state.settings.lock().map_err(|e|e.to_string())?;
     let mut next=settings.clone();next.file_search=options.clone();next.save(&state.settings_path).map_err(|e|e.to_string())?;*settings=next;
     Ok(options)
+}
+
+fn validate_everything_executable(path: &Path) -> Result<(), String> {
+    if !path.is_absolute() || !path.is_file() || !path.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("Everything.exe")) {
+        return Err("请选择已安装的 Everything.exe，或输入其完整路径".into());
+    }
+    Ok(())
 }
 
 fn copy_image_blob_with<T>(
@@ -1363,12 +1370,28 @@ mod tests {
         clear_history_with, copy_image_blob_with, delete_item_with, ensure_legacy_json_import,
         html_to_plain_text, import_backup_data_with, import_backup_path_with, load_item_for_copy,
         mutate_and_cleanup_blobs, prune_history_with, safe_backup_blob_filename,
-        validate_migration_paths, BackupData, BackupMetadata, BlobData,
+        validate_migration_paths, validate_everything_executable, BackupData, BackupMetadata, BlobData,
     };
     use crate::blobs::image::stage_dib;
     use crate::blobs::store::ImageBlobStore;
     use crate::clipboard::types::{ClipboardItemDraft, ClipboardItemType};
     use crate::storage::repository::{ClipboardItem, ClipboardRepository};
+
+    #[test]
+    fn everything_executable_accepts_custom_locations_and_rejects_invalid_paths() {
+        let root = std::env::temp_dir().join(format!("super-clipboard-everything-path-{}", uuid::Uuid::new_v4())).join("便携工具 with spaces");
+        std::fs::create_dir_all(&root).unwrap();
+        let executable = root.join("Everything.exe");
+        std::fs::write(&executable, b"path validation fixture").unwrap();
+        let other = root.join("Other.exe");
+        std::fs::write(&other, b"not Everything").unwrap();
+        assert!(validate_everything_executable(&executable).is_ok());
+        assert!(validate_everything_executable(&other).is_err());
+        assert!(validate_everything_executable(&root).is_err());
+        assert!(validate_everything_executable(&root.join("missing").join("Everything.exe")).is_err());
+        assert!(validate_everything_executable(Path::new("Everything.exe")).is_err());
+        std::fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
 
     fn dib32() -> Vec<u8> {
         let mut dib = vec![0u8; 40];

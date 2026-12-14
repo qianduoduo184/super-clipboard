@@ -102,7 +102,7 @@ export function settingsStatusTone(message) {
   if (/失败|无法|错误|异常/.test(message)) return 'error';
   if (/未连接|后端不可用|仅.*生效/.test(message)) return 'warning';
   if (/正在|将在/.test(message)) return 'pending';
-  if (/已保存|已更新|载入|成功|已导出|已更改|已清空|最新版本|已安装/.test(message)) return 'success';
+  if (/已保存|已更新|载入|成功|已导出|已更改|已清空|最新版本|已安装|已恢复自动检测/.test(message)) return 'success';
   return 'neutral';
 }
 
