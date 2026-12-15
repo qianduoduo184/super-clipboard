@@ -56,4 +56,8 @@ ON clipboard_items(item_type, updated_at DESC);
 
 CREATE INDEX IF NOT EXISTS idx_clipboard_items_pinned_updated_at
 ON clipboard_items(pinned DESC, updated_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_clipboard_items_order
+ON clipboard_items(pinned DESC, COALESCE(sort_rank, updated_at) DESC, updated_at DESC, id ASC)
+WHERE deleted_at IS NULL;
 "#;

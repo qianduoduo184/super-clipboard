@@ -1,5 +1,6 @@
 pub mod sequence;
 pub mod types;
+pub mod executor;
 
 #[cfg(target_os = "windows")]
 pub mod win;
@@ -49,7 +50,7 @@ use crate::storage::repository::ClipboardRepository;
 use crate::system::settings::AppSettings;
 use crate::{
     blobs::{
-        image::{image_identity_from_dib, stage_dib, StagedImage},
+        image::{stage_decoded_dib, DecodedDib, StagedImage},
         store::ImageBlobStore,
     },
     clipboard::types::{ClipboardCapture, ClipboardItemDraft, ClipboardItemType},
@@ -148,10 +149,22 @@ struct ImageCaptureOptions {
     retention_days: i64,
 }
 
+#[cfg(test)]
 fn store_image_capture_with_source_and_retention(
     repository: &Mutex<ClipboardRepository>,
     image_store: &ImageBlobStore,
     dib: Vec<u8>,
+    options: ImageCaptureOptions,
+    on_existing: impl FnOnce(),
+    after_stage: impl FnOnce(),
+) -> anyhow::Result<(ClipboardItem, bool)> {
+    store_decoded_image_with_retention(repository, image_store, DecodedDib::from_bytes(dib)?, options, on_existing, after_stage)
+}
+
+fn store_decoded_image_with_retention(
+    repository: &Mutex<ClipboardRepository>,
+    image_store: &ImageBlobStore,
+    image: DecodedDib,
     options: ImageCaptureOptions,
     on_existing: impl FnOnce(),
     after_stage: impl FnOnce(),
@@ -161,9 +174,9 @@ fn store_image_capture_with_source_and_retention(
         max_history_items,
         retention_days,
     } = options;
-    let bmp_size = crate::storage::capacity::exact_bmp_size(dib.len())?;
-    let size_bytes = i64::try_from(dib.len()).unwrap_or(i64::MAX);
-    let identity = image_identity_from_dib(&dib)?;
+    let bmp_size = crate::storage::capacity::exact_bmp_size(image.dib_len())?;
+    let size_bytes = i64::try_from(image.dib_len()).unwrap_or(i64::MAX);
+    let identity = image.identity().clone();
     let repository_guard = repository
         .lock()
         .map_err(|error| anyhow::anyhow!("repository lock poisoned: {error}"))?;
@@ -193,7 +206,7 @@ fn store_image_capture_with_source_and_retention(
         reservation,
     )?;
 
-    let staged = stage_dib(image_store.stage_dir(), dib)?;
+    let staged = stage_decoded_dib(image_store.stage_dir(), image)?;
     after_stage();
     anyhow::ensure!(
         staged.content_hash() == identity.content_hash,
@@ -240,6 +253,7 @@ fn store_clipboard_capture_with_retention(
                 image: false,
             })
         }
+        #[cfg(test)]
         ClipboardCapture::ImageDib { dib, source_app } => {
             let (item, created) = store_image_capture_with_source_and_retention(
                 repository,
@@ -259,6 +273,11 @@ fn store_clipboard_capture_with_retention(
                 retention_pruned: created,
                 image: true,
             })
+        }
+        ClipboardCapture::ImageDecoded { image, source_app } => {
+            let (item, created) = store_decoded_image_with_retention(repository, image_store, image,
+                ImageCaptureOptions { source_app, max_history_items, retention_days }, || {}, || {})?;
+            Ok(StoredCaptureOutcome { item: Some(item), created, retention_pruned: created, image: true })
         }
     }
 }
@@ -412,6 +431,24 @@ fn store_capture_with_throttle(
     Ok(outcome)
 }
 
+fn read_with_retry<T>(
+    mut read: impl FnMut() -> anyhow::Result<Option<T>>,
+    mut wait: impl FnMut(Duration),
+) -> anyhow::Result<Option<T>> {
+    let mut last_error = None;
+    for (attempt, millis) in [0, 40, 80, 120, 200, 300].into_iter().enumerate() {
+        if millis != 0 { wait(Duration::from_millis(millis)); }
+        match read() {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                crate::diagnostics::warn(format!("clipboard: read attempt {} failed: {error}", attempt + 1));
+                last_error = Some(error);
+            }
+        }
+    }
+    Err(last_error.expect("at least one read attempt"))
+}
+
 pub fn start_background_listener(
     app_handle: AppHandle,
     repository: Arc<Mutex<ClipboardRepository>>,
@@ -438,49 +475,13 @@ pub fn start_background_listener(
             return;
         }
 
-        let retry_delays = [
-            Duration::from_millis(40),
-            Duration::from_millis(80),
-            Duration::from_millis(120),
-            Duration::from_millis(200),
-            Duration::from_millis(300),
-        ];
-        let mut last_error = None;
-        let mut drafts = None;
-        for (attempt, delay) in retry_delays.iter().enumerate() {
-            thread::sleep(*delay);
-            match win::read_current_clipboard(event_sequence) {
-                Ok(Some(next_drafts)) => {
-                    crate::diagnostics::info(format!(
-                        "clipboard: read succeeded on attempt {}",
-                        attempt + 1
-                    ));
-                    drafts = Some(next_drafts);
-                    break;
-                }
-                Ok(None) => {
-                    crate::diagnostics::info(format!(
-                        "clipboard: stale sequence {event_sequence} ignored"
-                    ));
-                    return;
-                }
-                Err(error) => {
-                    crate::diagnostics::warn(format!(
-                        "clipboard: read attempt {} failed: {error}",
-                        attempt + 1
-                    ));
-                    last_error = Some(error);
-                }
+        let drafts = match read_with_retry(|| win::read_current_clipboard(event_sequence), thread::sleep) {
+            Ok(Some(drafts)) => drafts,
+            Ok(None) => return,
+            Err(error) => {
+                crate::diagnostics::error(format!("clipboard: failed to read clipboard after retries: {error}"));
+                return;
             }
-        }
-        let Some(drafts) = drafts else {
-            crate::diagnostics::error(format!(
-                "clipboard: failed to read clipboard after retries: {}",
-                last_error
-                    .map(|error| error.to_string())
-                    .unwrap_or_else(|| "unknown error".to_string())
-            ));
-            return;
         };
         crate::diagnostics::info(format!("clipboard: decoded {} item draft(s)", drafts.len()));
 
@@ -559,6 +560,34 @@ mod tests {
     use std::thread;
     use std::time::Duration;
     use uuid::Uuid;
+
+    #[test]
+    fn ready_and_stale_clipboards_are_read_without_waiting() {
+        let ready = super::read_with_retry(|| Ok(Some(42)), |_| panic!("ready clipboard must not sleep")).unwrap();
+        assert_eq!(ready, Some(42));
+        let stale = super::read_with_retry::<()>(|| Ok(None), |_| panic!("stale events must not sleep")).unwrap();
+        assert_eq!(stale, None);
+        let mut attempts = 0;
+        let mut waits = Vec::new();
+        let value = super::read_with_retry(|| {attempts += 1; if attempts == 1 {anyhow::bail!("busy")}; Ok(Some(7))}, |delay| waits.push(delay)).unwrap();
+        assert_eq!(value, Some(7));
+        assert_eq!(waits, vec![Duration::from_millis(40)]);
+    }
+
+    #[test]
+    fn new_image_reuses_decoded_pixels_and_retains_installation_validation() {
+        let root = std::env::temp_dir().join(format!("super-clipboard-decode-count-{}", Uuid::new_v4()));
+        let repository = Mutex::new(ClipboardRepository::open(root.join("history.sqlite3")).unwrap());
+        let store = ImageBlobStore::new(root.join("blobs"), root.join("stage")).unwrap();
+        let before = crate::blobs::image::full_decode_count();
+        let item = store_clipboard_capture(&repository, &store, crate::clipboard::types::ClipboardCapture::ImageDib {
+            dib: dib32(40, [30, 20, 10, 255], 0), source_app: None,
+        }).unwrap().unwrap();
+        assert_eq!(crate::blobs::image::full_decode_count() - before, 2, "decode once, then validate the staged BMP before installing");
+        assert!(std::path::Path::new(item.content_path.as_ref().unwrap()).is_file());
+        drop(repository);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     fn dib32(header_size: u32, pixel: [u8; 4], trailing_padding: usize) -> Vec<u8> {
         let mut dib = vec![0u8; header_size as usize];

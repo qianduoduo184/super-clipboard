@@ -334,13 +334,16 @@ pub(crate) fn prune_for_capacity_locked(
     quota: u64,
 ) -> anyhow::Result<u64> {
     crate::commands::cleanup_pending_blobs(repository, blob_dir)?;
+    let usage = managed_usage(blob_dir)?;
+    if max_history_items <= 0 && retention_days <= 0 && capacity_fits(usage, additional, quota)? {
+        return Ok(usage);
+    }
     let items = {
         let repository = repository
             .lock()
             .map_err(|error| anyhow!("repository lock poisoned: {error}"))?;
         repository.capacity_items()?
     };
-    let usage = managed_usage(blob_dir)?;
     let plan = build_capacity_prune_plan(
         &items,
         blob_dir,
@@ -351,7 +354,10 @@ pub(crate) fn prune_for_capacity_locked(
         additional,
         quota,
     )?;
-    if !plan.candidate_ids.is_empty() {
+    if plan.candidate_ids.is_empty() {
+        ensure_capacity(usage, additional, quota)?;
+        return Ok(usage);
+    } else {
         {
             let repository = repository
                 .lock()

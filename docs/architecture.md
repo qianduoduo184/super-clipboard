@@ -9,6 +9,8 @@ super-clipboard 是 Windows 优先的独立剪贴板管理器。应用使用 Tau
 - `blobs`：保存图片和大二进制内容，避免把大 DataURL 写入数据库。
 - `commands`：暴露窄 Tauri IPC，前端不直接访问数据库或文件系统。
 - `system`：管理托盘、全局快捷键、开机启动和用户设置。
+- `productivity`：标签/备注与结构化检索、OCR/贴屏、字段密钥及保险箱、按需同步与只读迁移；原生粘贴目标管理位于 `system/paste_target.rs`。
+- `commands/features.rs`：强类型新增命令，经 `commands.rs` 导出并在 `main.rs` 注册；前端封装在 `features/history/api.ts`。
 - `src/`：React 快速面板和设置页。
 
 ## 性能原则
@@ -18,6 +20,8 @@ super-clipboard 是 Windows 优先的独立剪贴板管理器。应用使用 Tau
 - 搜索走 FTS5 混合策略（短查询用 LIKE，长查询用 trigram）。
 - 列表分页加载，前端只渲染当前可见数据。
 - 大内容异步落盘并使用缩略图预览。
+- 剪贴板/数据库短操作使用有界串行执行器；OCR、网络和编辑文件任务使用独立后台任务，避免阻塞该执行器。
+- 辅助窗口使用独立 React 路由；主窗口隐藏时卸载媒体预览，延迟释放详情与数据库缓存。
 
 ## 搜索功能
 

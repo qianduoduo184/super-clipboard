@@ -19,6 +19,8 @@ struct BackupManifest {
     exported_at: String,
     item_count: usize,
     items: Vec<ClipboardItem>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    features: Option<crate::productivity::metadata::FeatureBackup>,
 }
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
@@ -829,6 +831,7 @@ fn import_legacy_backup_as_zip(
                 exported_at: backup.metadata.created_at,
                 item_count: normalized_items.len(),
                 items: normalized_items,
+                features: None,
             };
             serde_json::to_writer(&mut archive, &manifest)?;
             let mut content_hashes = staged_by_hash.keys().cloned().collect::<Vec<_>>();
@@ -1043,6 +1046,8 @@ fn import_zip_backup_from_path(
         };
     }
 
+    let key_root=repository.lock().map_err(|e|anyhow::anyhow!(e.to_string()))?.database_path().parent().unwrap().to_path_buf();
+    let mut key_restore=crate::productivity::security::BackupKeyGuard::prepare(&key_root,manifest.features.as_ref())?;
     let mut normalized_items = manifest.items;
     for item in &mut normalized_items {
         if item.item_type != "image" {
@@ -1172,7 +1177,7 @@ fn import_zip_backup_from_path(
         let transaction_result = repository
             .lock()
             .map_err(|error| anyhow::anyhow!("repository lock poisoned: {error}"))?
-            .import_items_transactionally(&normalized_items, repository_mode);
+            .import_items_with_features(&normalized_items, repository_mode,manifest.features.as_ref());
         let result = match transaction_result {
             Ok(result) => result,
             Err(error) => {
@@ -1180,6 +1185,7 @@ fn import_zip_backup_from_path(
                 return Err(error);
             }
         };
+        key_restore.commit();
         clean_unreferenced_import_installs(repository, &installed)?;
         crate::commands::cleanup_pending_blobs(repository, blob_dir)?;
         Ok(ImportResult {
@@ -1446,13 +1452,14 @@ fn export_zip_to_with_hook(
     blob_store: &ImageBlobStore,
     hook: impl FnOnce() -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    let items = repository
-        .lock()
-        .map_err(|error| anyhow::anyhow!("repository lock poisoned: {error}"))?
-        .list_items_for_backup(100_000)?;
-    export_snapshot_to_with_hook(path, items, blob_store, hook)
+    let guard=repository.lock().map_err(|e|anyhow::anyhow!(e.to_string()))?;
+    let items=guard.list_items_for_backup(100_000)?;
+    let features=guard.feature_backup(&items)?;
+    drop(guard);
+    export_snapshot_with_features_io(path,items,blob_store,hook,|path|File::open(path), |_|Ok(()),Some(features))
 }
 
+#[cfg(test)]
 fn export_snapshot_to_with_hook(
     path: &Path,
     items: Vec<ClipboardItem>,
@@ -1479,14 +1486,18 @@ impl BlobReadHandle for File {
     }
 }
 
+#[cfg(test)]
 fn export_snapshot_to_with_io<R: BlobReadHandle>(
     path: &Path,
-    mut items: Vec<ClipboardItem>,
+    items: Vec<ClipboardItem>,
     blob_store: &ImageBlobStore,
     hook: impl FnOnce() -> anyhow::Result<()>,
-    mut open_blob: impl FnMut(&Path) -> std::io::Result<R>,
-    mut after_validate: impl FnMut(&Path) -> anyhow::Result<()>,
+    open_blob: impl FnMut(&Path) -> std::io::Result<R>,
+    after_validate: impl FnMut(&Path) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
+    export_snapshot_with_features_io(path,items,blob_store,hook,open_blob,after_validate,None)
+}
+fn export_snapshot_with_features_io<R:BlobReadHandle>(path:&Path,mut items:Vec<ClipboardItem>,blob_store:&ImageBlobStore,hook:impl FnOnce()->anyhow::Result<()>,mut open_blob:impl FnMut(&Path)->std::io::Result<R>,mut after_validate:impl FnMut(&Path)->anyhow::Result<()>,features:Option<crate::productivity::metadata::FeatureBackup>)->anyhow::Result<()> {
     blob_store.with_read(|blob_dir| {
         let mut seen_hashes = HashSet::new();
         let mut blobs = Vec::new();
@@ -1538,6 +1549,7 @@ fn export_snapshot_to_with_io<R: BlobReadHandle>(
             exported_at: chrono::Utc::now().to_rfc3339(),
             item_count: items.len(),
             items,
+            features,
         };
         write_backup_atomically(path, |file| {
             let mut archive = ZipWriter::new(file);

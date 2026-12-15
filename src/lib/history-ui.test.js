@@ -9,6 +9,15 @@ const {
   shouldLoadNextHistoryPage,
 } = historyUi;
 
+test('mixed-height virtualization finds boundaries with logarithmic work', () => {
+  assert.deepEqual(historyUi.calculateVariableVirtualWindow({cumulativeHeights: [0, 66, 264, 330, 396], scrollTop: 67, viewportHeight: 198, overscan: 0}), {startIndex: 1, endIndex: 3, offsetTop: 66});
+  let reads = 0;
+  const heights = new Proxy(Array.from({length: 100001}, (_, i) => i * 66), {get(target, key) {if (/^\d+$/.test(String(key))) reads++; return Reflect.get(target, key);}});
+  const result = historyUi.calculateVariableVirtualWindow({cumulativeHeights: heights, scrollTop: 99000 * 66, viewportHeight: 396, overscan: 3});
+  assert.deepEqual(result, {startIndex: 98997, endIndex: 99009, offsetTop: 98997 * 66});
+  assert.ok(reads < 60, `read ${reads} heights to locate one viewport`);
+});
+
 test('calculateVirtualWindow returns a bounded visible slice', () => {
   const window = calculateVirtualWindow({
     itemCount: 100,

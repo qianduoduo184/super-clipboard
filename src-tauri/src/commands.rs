@@ -1,4 +1,4 @@
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_updater::UpdaterExt;
@@ -58,8 +58,7 @@ pub async fn open_file_search_result(app:AppHandle,token:String,operation:String
         }
     }).await.map_err(|e|e.to_string())?
 }
-#[tauri::command]
-pub fn copy_file_search_path(state:State<'_,crate::file_search::FileSearchState>,token:String)->Result<(),String>{
+fn copy_file_search_path_inner(state:State<'_,crate::file_search::FileSearchState>,token:String)->Result<(),String>{
     let path=state.registered(&token)?.result.full_path;
     #[cfg(windows)] {crate::clipboard::win::write_text_to_clipboard(&path).map_err(|e|e.to_string())}
     #[cfg(not(windows))] {let _=path;Err("文件操作仅支持 Windows".into())}
@@ -72,8 +71,7 @@ pub async fn select_everything_executable()->Result<Option<String>,String>{
 pub fn open_everything_download(app:AppHandle)->Result<(),String>{
     app.opener().open_url("https://www.voidtools.com/downloads/",None::<&str>).map_err(|e|e.to_string())
 }
-#[tauri::command]
-pub fn update_file_search_settings(state:State<'_,AppState>,mut options:crate::system::settings::FileSearchSettings)->Result<crate::system::settings::FileSearchSettings,String>{
+fn update_file_search_settings_inner(state:State<'_,AppState>,mut options:crate::system::settings::FileSearchSettings)->Result<crate::system::settings::FileSearchSettings,String>{
     if let Some(path)=options.everything_path.as_deref(){validate_everything_executable(Path::new(path))?;}
     options.recent_dirs.retain(|p|Path::new(p).is_absolute() && !p.contains('\0'));options.recent_dirs.truncate(10);
     let mut settings=state.settings.lock().map_err(|e|e.to_string())?;
@@ -174,10 +172,9 @@ pub(crate) fn cleanup_pending_blobs(
         let repository = repository
             .lock()
             .map_err(|error| anyhow::anyhow!("repository lock poisoned: {error}"))?;
-        (
-            repository.pending_cleanup_paths()?,
-            repository.active_blob_paths()?,
-        )
+        let pending = repository.pending_cleanup_paths()?;
+        if pending.is_empty() { return Ok(()); }
+        (pending, repository.active_blob_paths()?)
     };
     let active_paths = active_paths
         .into_iter()
@@ -269,8 +266,7 @@ pub struct BackupInfo {
     pub version: String,
 }
 
-#[tauri::command]
-pub fn search_items(
+fn search_items_inner(
     state: State<'_, AppState>,
     query: String,
     filters: SearchFilters,
@@ -288,8 +284,7 @@ pub fn search_items(
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub fn get_item_detail(
+fn get_item_detail_inner(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Option<ClipboardItem>, String> {
@@ -298,14 +293,16 @@ pub fn get_item_detail(
     repository.get_item(&id).map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub fn copy_item(
+fn copy_item_inner(
     state: State<'_, AppState>,
     id: String,
     plain_text: Option<bool>,
 ) -> Result<(), String> {
     crate::diagnostics::info(format!("command: copy_item id={id}"));
     let item = load_item_for_copy(&state.repository, &id).map_err(|error| error.to_string())?;
+    if state.repository.lock().map_err(|e|e.to_string())?.metadata(&id).map_err(|e|e.to_string())?.encrypted {
+        return Err("加密条目需在效率面板解锁后复制".into());
+    }
     if item.item_type == "text" {
         if let Some(content) = item.content {
             #[cfg(target_os = "windows")]
@@ -378,21 +375,21 @@ pub fn copy_item(
     Err(error)
 }
 
-#[tauri::command]
-pub fn paste_item(
+fn paste_item_inner(
     state: State<'_, AppState>,
     id: String,
     plain_text: Option<bool>,
 ) -> Result<(), String> {
     crate::diagnostics::info(format!("command: paste_item id={id}"));
-    copy_item(state, id, plain_text)?;
+    #[cfg(windows)]
+    let prepared = crate::system::paste_target::prepare(&state.settings.lock().map_err(|e|e.to_string())?.productivity.paste_rules).map_err(|e|e.to_string())?;
+    copy_item_inner(state, id, plain_text)?;
     #[cfg(target_os = "windows")]
-    crate::clipboard::win::simulate_paste_shortcut().map_err(|error| error.to_string())?;
+    prepared.send().map_err(|error| error.to_string())?;
     Ok(())
 }
 
-#[tauri::command]
-pub fn toggle_favorite(state: State<'_, AppState>, id: String) -> Result<(), String> {
+fn toggle_favorite_inner(state: State<'_, AppState>, id: String) -> Result<(), String> {
     crate::diagnostics::info(format!("command: toggle_favorite id={id}"));
     let repository = state.repository.lock().map_err(|error| error.to_string())?;
     repository
@@ -400,8 +397,7 @@ pub fn toggle_favorite(state: State<'_, AppState>, id: String) -> Result<(), Str
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub fn toggle_pin(state: State<'_, AppState>, id: String) -> Result<(), String> {
+fn toggle_pin_inner(state: State<'_, AppState>, id: String) -> Result<(), String> {
     crate::diagnostics::info(format!("command: toggle_pin id={id}"));
     let repository = state.repository.lock().map_err(|error| error.to_string())?;
     repository
@@ -409,8 +405,7 @@ pub fn toggle_pin(state: State<'_, AppState>, id: String) -> Result<(), String> 
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub fn delete_item(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
+fn delete_item_inner(app: AppHandle, state: State<'_, AppState>, id: String) -> Result<(), String> {
     crate::diagnostics::info(format!("command: delete_item id={id}"));
     delete_item_with(&state.repository, &state.image_store, &id)
         .map_err(|error| error.to_string())?;
@@ -426,8 +421,7 @@ pub fn delete_item(app: AppHandle, state: State<'_, AppState>, id: String) -> Re
     Ok(())
 }
 
-#[tauri::command]
-pub fn batch_delete_items(
+fn batch_delete_items_inner(
     app: AppHandle,
     state: State<'_, AppState>,
     ids: Vec<String>,
@@ -449,8 +443,7 @@ pub fn batch_delete_items(
     Ok(())
 }
 
-#[tauri::command]
-pub fn batch_toggle_favorite(
+fn batch_toggle_favorite_inner(
     state: State<'_, AppState>,
     ids: Vec<String>,
     favorite: bool,
@@ -465,8 +458,7 @@ pub fn batch_toggle_favorite(
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub fn batch_paste_items(
+fn batch_paste_items_inner(
     state: State<'_, AppState>,
     ids: Vec<String>,
     delimiter: String,
@@ -476,10 +468,13 @@ pub fn batch_paste_items(
     if ids.is_empty() {
         return Ok(());
     }
+    #[cfg(windows)]
+    let prepared = crate::system::paste_target::prepare(&state.settings.lock().map_err(|e|e.to_string())?.productivity.paste_rules).map_err(|e|e.to_string())?;
 
     let repository = state.repository.lock().map_err(|error| error.to_string())?;
     let mut items = Vec::new();
     for id in &ids {
+        if repository.metadata(id).map_err(|e|e.to_string())?.encrypted { return Err("组合粘贴不支持加密条目".into()); }
         if let Ok(Some(item)) = repository.get_item(id) {
             items.push(item);
         }
@@ -510,7 +505,7 @@ pub fn batch_paste_items(
             crate::clipboard::win::write_files_to_clipboard(&file_paths)
                 .map_err(|error| error.to_string())?;
             #[cfg(target_os = "windows")]
-            crate::clipboard::win::simulate_paste_shortcut().map_err(|error| error.to_string())?;
+            prepared.send().map_err(|error| error.to_string())?;
             return Ok(());
         }
     }
@@ -544,13 +539,12 @@ pub fn batch_paste_items(
     crate::clipboard::win::write_text_to_clipboard(&joined_text)
         .map_err(|error| error.to_string())?;
     #[cfg(target_os = "windows")]
-    crate::clipboard::win::simulate_paste_shortcut().map_err(|error| error.to_string())?;
+    prepared.send().map_err(|error| error.to_string())?;
 
     Ok(())
 }
 
-#[tauri::command]
-pub fn reorder_items(state: State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
+fn reorder_items_inner(state: State<'_, AppState>, ids: Vec<String>) -> Result<(), String> {
     crate::diagnostics::info(format!("command: reorder_items count={}", ids.len()));
     let repository = state.repository.lock().map_err(|error| error.to_string())?;
     repository
@@ -558,8 +552,7 @@ pub fn reorder_items(state: State<'_, AppState>, ids: Vec<String>) -> Result<(),
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub fn set_recording_enabled(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
+fn set_recording_enabled_inner(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
     crate::diagnostics::info(format!("command: set_recording_enabled enabled={enabled}"));
     let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
     settings.recording_enabled = enabled;
@@ -569,8 +562,7 @@ pub fn set_recording_enabled(state: State<'_, AppState>, enabled: bool) -> Resul
     Ok(())
 }
 
-#[tauri::command]
-pub fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+fn get_settings_inner(state: State<'_, AppState>) -> Result<AppSettings, String> {
     crate::diagnostics::info("command: get_settings");
     let settings = state.settings.lock().map_err(|error| error.to_string())?;
     Ok(settings.clone())
@@ -584,8 +576,7 @@ pub fn get_clipboard_status(
         .map_err(|error| error.to_string())
 }
 
-#[tauri::command]
-pub fn update_settings(
+fn update_settings_inner(
     app: AppHandle,
     state: State<'_, AppState>,
     next_settings: AppSettings,
@@ -600,6 +591,7 @@ pub fn update_settings(
         )
     };
     let mut next_settings = next_settings;
+    next_settings.productivity.validate().map_err(|e|e.to_string())?;
     next_settings.global_shortcut = current_shortcut;
     next_settings.file_search_shortcut = current_file_shortcut;
     next_settings.last_update_check_date = current_update_check_date;
@@ -612,6 +604,7 @@ pub fn update_settings(
         let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
         *settings = next_settings.clone();
     }
+    crate::productivity::native::set_exclusions(next_settings.productivity.excluded_apps.clone());
     prune_history_with(
         &state.repository,
         &state.image_store,
@@ -791,8 +784,7 @@ fn set_workspace_shortcut(app: &AppHandle, state: &AppState, shortcut: String, t
     Ok(next_settings)
 }
 
-#[tauri::command]
-pub fn clear_history(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+fn clear_history_inner(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     crate::diagnostics::warn("command: clear_history");
     clear_history_with(&state.repository, &state.image_store).map_err(|error| error.to_string())?;
     if let Err(error) = crate::storage::capacity::clear_capacity_status_if_recovered(
@@ -827,7 +819,7 @@ fn apply_autostart_setting(app: &AppHandle, enabled: bool) -> anyhow::Result<()>
     Ok(())
 }
 
-fn html_to_plain_text(value: &str) -> String {
+pub(crate) fn html_to_plain_text(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
     let mut in_tag = false;
     let mut entity = String::new();
@@ -1044,8 +1036,7 @@ fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result
     Ok(())
 }
 
-#[tauri::command]
-pub fn update_storage_settings(
+fn update_storage_settings_inner(
     state: State<'_, AppState>,
     custom_data_dir: Option<String>,
     custom_log_dir: Option<String>,
@@ -2593,3 +2584,150 @@ mod tests {
         let _ = std::fs::remove_dir_all(Path::new(&temp));
     }
 }
+
+#[tauri::command]
+pub async fn search_items(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, query: String, filters: SearchFilters, limit: i64, cursor: Option<SearchCursor>) -> Result<ClipboardSearchPage, String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        search_items_inner(state, query, filters, limit, cursor)
+    }).await
+}
+
+#[tauri::command]
+pub async fn get_item_detail(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, id: String) -> Result<Option<ClipboardItem>, String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        get_item_detail_inner(state, id)
+    }).await
+}
+
+#[tauri::command]
+pub async fn copy_item(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, id: String, plain_text: Option<bool>) -> Result<(), String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        copy_item_inner(state, id, plain_text)
+    }).await
+}
+
+#[tauri::command]
+pub async fn paste_item(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, id: String, plain_text: Option<bool>) -> Result<(), String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        paste_item_inner(state, id, plain_text)
+    }).await
+}
+
+#[tauri::command]
+pub async fn toggle_favorite(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, id: String) -> Result<(), String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        toggle_favorite_inner(state, id)
+    }).await
+}
+
+#[tauri::command]
+pub async fn toggle_pin(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, id: String) -> Result<(), String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        toggle_pin_inner(state, id)
+    }).await
+}
+
+#[tauri::command]
+pub async fn delete_item(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, id: String) -> Result<(), String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        delete_item_inner(app.clone(), state, id)
+    }).await
+}
+
+#[tauri::command]
+pub async fn batch_delete_items(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, ids: Vec<String>) -> Result<(), String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        batch_delete_items_inner(app.clone(), state, ids)
+    }).await
+}
+
+#[tauri::command]
+pub async fn batch_toggle_favorite(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, ids: Vec<String>, favorite: bool) -> Result<(), String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        batch_toggle_favorite_inner(state, ids, favorite)
+    }).await
+}
+
+#[tauri::command]
+pub async fn batch_paste_items(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, ids: Vec<String>, delimiter: String, plain_text: Option<bool>) -> Result<(), String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        batch_paste_items_inner(state, ids, delimiter, plain_text)
+    }).await
+}
+
+#[tauri::command]
+pub async fn reorder_items(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, ids: Vec<String>) -> Result<(), String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        reorder_items_inner(state, ids)
+    }).await
+}
+
+#[tauri::command]
+pub async fn clear_history(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>) -> Result<(), String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        clear_history_inner(app.clone(), state)
+    }).await
+}
+
+#[tauri::command]
+pub async fn get_settings(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>) -> Result<AppSettings, String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        get_settings_inner(state)
+    }).await
+}
+
+#[tauri::command]
+pub async fn set_recording_enabled(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, enabled: bool) -> Result<(), String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        set_recording_enabled_inner(state, enabled)
+    }).await
+}
+
+#[tauri::command]
+pub async fn update_settings(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, next_settings: AppSettings) -> Result<AppSettings, String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        update_settings_inner(app.clone(), state, next_settings)
+    }).await
+}
+
+#[tauri::command]
+pub async fn update_storage_settings(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, custom_data_dir: Option<String>, custom_log_dir: Option<String>) -> Result<AppSettings, String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        update_storage_settings_inner(state, custom_data_dir, custom_log_dir)
+    }).await
+}
+
+#[tauri::command]
+pub async fn update_file_search_settings(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, options: crate::system::settings::FileSearchSettings) -> Result<crate::system::settings::FileSearchSettings, String> {
+    executor.execute(move || {
+        let state = app.state::<AppState>();
+        update_file_search_settings_inner(state, options)
+    }).await
+}
+
+#[tauri::command]
+pub async fn copy_file_search_path(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>, token: String) -> Result<(), String> {
+    executor.execute(move || {
+        let state = app.state::<crate::file_search::FileSearchState>();
+        copy_file_search_path_inner(state, token)
+    }).await
+}
+
+mod features;
+pub use features::*;

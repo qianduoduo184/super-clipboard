@@ -8,6 +8,7 @@ mod diagnostics;
 mod file_search;
 mod storage;
 mod system;
+mod productivity;
 
 #[cfg(test)]
 mod security_tests;
@@ -109,13 +110,24 @@ fn main() {
             });
         })
         .setup(|app| {
+            app.manage(productivity::FeaturesState::new());
+            #[cfg(windows)]
+            app.manage(system::paste_target::start()?);
+            app.manage(clipboard::executor::ClipboardExecutor::new()?);
             #[cfg(target_os = "windows")]
             match system::shortcuts::NativeShortcuts::start(app.handle().clone()) {
                 Ok(shortcuts) => { app.manage(shortcuts); }
                 Err(error) => diagnostics::error(format!("setup: native shortcut listener failed: {error}")),
             }
             app.manage(file_search::FileSearchState::new(app.path().resource_dir()?));
-            let app_data = app.path().app_data_dir()?;
+            let default_data = app.path().app_data_dir()?;
+            let executable_dir = std::env::current_exe()?.parent().unwrap().to_path_buf();
+            let portable = executable_dir.join("portable.flag").is_file();
+            let bootstrap_dir = if portable {executable_dir.join("data")} else {default_data.clone()};
+            let bootstrap_settings = AppSettings::load(&bootstrap_dir.join("settings.json")).unwrap_or_else(|error|{diagnostics::warn(format!("setup: bootstrap settings load failed: {error}"));AppSettings::default()});
+            let app_data = if portable {bootstrap_dir.clone()} else {bootstrap_settings.custom_data_dir.as_ref().map(PathBuf::from).unwrap_or(default_data)};
+            std::fs::create_dir_all(&app_data)?;
+            app.asset_protocol_scope().allow_directory(&app_data, true)?;
             let fallback_log_path = app_data.join("logs").join("super-clipboard.log");
             let log_path = match diagnostics::init(&app_data) {
                 Ok(path) => path,
@@ -126,7 +138,7 @@ fn main() {
             };
             diagnostics::info("setup: app data directory resolved");
 
-            let settings_path = app_data.join("settings.json");
+            let settings_path = bootstrap_dir.join("settings.json");
             diagnostics::info(format!("setup: settings_path={}", settings_path.display()));
 
             let blob_dir = blobs::ensure_blob_dir(&app_data)?;
@@ -147,6 +159,12 @@ fn main() {
             };
             diagnostics::info("setup: sqlite repository opened");
             let repository = Arc::new(Mutex::new(repository));
+            if portable {
+                let r=repository.lock().map_err(|e|anyhow::anyhow!(e.to_string()))?;
+                let mut statement=r.conn.prepare("SELECT id,content_hash FROM clipboard_items WHERE item_type='image' AND deleted_at IS NULL AND content_hash IS NOT NULL")?;
+                let rows=statement.query_map([],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?)))?.collect::<Result<Vec<_>,_>>()?;
+                for (id,hash) in rows {let path=blobs::image::canonical_bmp_path(image_store.blob_dir(),&hash)?;r.conn.execute("UPDATE clipboard_items SET content_path=?2 WHERE id=?1",rusqlite::params![id,path.to_string_lossy()])?;}
+            }
 
             let migration_outcome = match storage::image_migration::run_image_migration(
                 repository.as_ref(),
@@ -173,6 +191,7 @@ fn main() {
                 }
             };
             let settings = Arc::new(Mutex::new(loaded_settings));
+            productivity::native::set_exclusions(settings.lock().map_err(|e|anyhow::anyhow!(e.to_string()))?.productivity.excluded_apps.clone());
             let current_shortcut = Arc::new(Mutex::new(None));
             let current_file_search_shortcut = Arc::new(Mutex::new(None));
             let capacity_status = Arc::new(Mutex::new(
@@ -181,11 +200,18 @@ fn main() {
             diagnostics::info("setup: settings loaded");
             if let Some(window) = app.get_webview_window("main") {
                 let window_for_close = window.clone();
+                let handle=app.handle().clone();let position_path=app_data.join("window-position.json");
+                let pending=Arc::new(Mutex::new(None));
                 window.on_window_event(move |event| {
+                    if let WindowEvent::Moved(position)=event {
+                        let mut slot=pending.lock().unwrap();let first=slot.is_none();*slot=Some(*position);drop(slot);
+                        if first {let pending=pending.clone();let path=position_path.clone();std::thread::spawn(move || {std::thread::sleep(std::time::Duration::from_millis(200));if let Some(pos)=pending.lock().unwrap().take() {if let Ok(bytes)=serde_json::to_vec(&(pos.x,pos.y)) {let _=std::fs::write(path,bytes);}}});}
+                    }
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         diagnostics::info("window: close requested, hiding to tray");
                         api.prevent_close();
                         let _ = window_for_close.hide();
+                        if handle.try_state::<AppState>().is_some_and(|s|s.settings.lock().is_ok_and(|s|s.productivity.launch_position=="edge")) {let handle=handle.clone();std::thread::spawn(move || {let _=productivity::native::show_dock(&handle);});}
                     }
                 });
             }
@@ -271,6 +297,13 @@ fn main() {
             }
 
             diagnostics::info("setup: completed");
+            let timer_app=app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                let s=timer_app.state::<AppState>();let f=timer_app.state::<productivity::FeaturesState>();
+                let minutes=s.settings.lock().map(|s|s.productivity.auto_lock_minutes).unwrap_or(5);
+                if let Ok(mut security)=f.security.lock() {let was=security.status(&s.app_data_dir,120).unlocked;security.expire(minutes);if was&&!security.status(&s.app_data_dir,minutes).unlocked {let _=timer_app.emit("security-locked",());}};
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -313,10 +346,40 @@ fn main() {
             commands::copy_file_search_path,
             commands::select_everything_executable,
             commands::open_everything_download,
-            commands::update_file_search_settings
+            commands::update_file_search_settings,
+            commands::get_feature_dashboard,
+            commands::save_tag,
+            commands::delete_tag,
+            commands::update_item_metadata,
+            commands::start_paste_queue,
+            commands::cancel_paste_queue,
+            commands::paste_queue_next,
+            commands::recognize_image,
+            commands::edit_item_text,
+            commands::start_external_edit,
+            commands::finish_external_edit,
+            commands::create_sticker,
+            commands::get_sticker,
+            commands::set_sticker_options,
+            commands::close_auxiliary_window,
+            commands::open_from_dock,
+            commands::security_action,
+            commands::vault_action,
+            commands::sync_now,
+            commands::create_lan_offer,
+            commands::reclaim_resources,
+            commands::open_content_url,
+            commands::show_edge_dock,
+            commands::export_portable,
+            commands::import_text_migration,
         ])
-        .run(tauri::generate_context!())
-        .expect("failed to run super-clipboard");
+        .build(tauri::generate_context!())
+        .expect("failed to build super-clipboard")
+        .run(|_, event| {
+            if matches!(event, tauri::RunEvent::Exit) && !diagnostics::flush() {
+                eprintln!("diagnostics: timed out flushing logs on exit");
+            }
+        });
 }
 
 #[cfg(test)]

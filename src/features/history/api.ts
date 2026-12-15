@@ -63,6 +63,7 @@ export type AppSettings = {
   custom_data_dir?: string | null;
   custom_log_dir?: string | null;
   file_search?: FileSearchSettings;
+  productivity?: import('../productivity/types').ProductivitySettings;
 };
 
 export type DiagnosticsInfo = {
@@ -230,3 +231,30 @@ export const copyFileSearchPath = (token: string) => invoke<void>('copy_file_sea
 export const selectEverythingExecutable = () => invoke<string | null>('select_everything_executable');
 export const openEverythingDownload = () => invoke<void>('open_everything_download');
 export const updateFileSearchSettings = (options: FileSearchSettings) => invoke<FileSearchSettings>('update_file_search_settings', {options});
+
+import type {FeatureDashboard,ItemMetadata,PasteQueue,SecurityStatus,SyncRequest,Tag,VaultEntry} from '../productivity/types';
+export const getFeatureDashboard=(id:string|null)=>invoke<FeatureDashboard>('get_feature_dashboard',{id});
+export const saveTag=(tag:Tag)=>invoke<void>('save_tag',{tag});
+export const deleteTag=(id:string)=>invoke<void>('delete_tag',{id});
+export const updateItemMetadata=(ids:string[],note:string|null,tags:string[]|null)=>invoke<void>('update_item_metadata',{ids,note,tags});
+export const startPasteQueue=(ids:string[])=>invoke<PasteQueue>('start_paste_queue',{ids});
+export const cancelPasteQueue=()=>invoke<void>('cancel_paste_queue');
+export const pasteQueueNext=()=>invoke<PasteQueue>('paste_queue_next');
+export const recognizeImage=(id:string,force=false)=>invoke<string>('recognize_image',{id,force});
+export const editItemText=(id:string,expectedHash:string,text:string)=>invoke<void>('edit_item_text',{id,expectedHash,text});
+export const startExternalEdit=(id:string)=>invoke<string>('start_external_edit',{id});
+export const finishExternalEdit=(token:string,apply:boolean)=>invoke<void>('finish_external_edit',{token,apply});
+export const createSticker=(id:string)=>invoke<void>('create_sticker',{id});
+export const getSticker=()=>invoke<{id:string;text:string|null;image:string|null}>('get_sticker');
+export const setStickerOptions=(opacity:number,passthrough:boolean)=>invoke<void>('set_sticker_options',{opacity,passthrough});
+export const closeAuxiliaryWindow=()=>invoke<void>('close_auxiliary_window');
+export const openFromDock=()=>invoke<void>('open_from_dock');
+export const securityAction=(action:string,passphrase:string|null=null,id:string|null=null)=>invoke<SecurityStatus>('security_action',{action,passphrase,id});
+export const vaultAction=(action:string,entry:VaultEntry|null=null,id:string|null=null)=>invoke<VaultEntry[]>('vault_action',{action,entry,id});
+export const syncNow=(request:SyncRequest)=>invoke<{imported:number;deleted:number;skipped:number}>('sync_now',{request});
+export const createLanOffer=()=>invoke<{address:string;expires_seconds:number}>('create_lan_offer');
+export const reclaimResources=()=>invoke<void>('reclaim_resources');
+export const openContentUrl=(url:string)=>invoke<void>('open_content_url',{url});
+export const showEdgeDock=()=>invoke<void>('show_edge_dock');
+export const exportPortable=()=>invoke<string>('export_portable');
+export const importTextMigration=()=>invoke<number>('import_text_migration');

@@ -14,6 +14,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 ### Security
 
+## [1.1.16] - 2026-12-15
+
+### Added
+- Independently implemented P0–P3 productivity features: tags, notes, structured/pinyin/fuzzy/regex search, sequential paste, HTML capture, Ctrl+1–9 and Shift+Enter.
+- Windows offline OCR with language selection, independent pinned windows, content actions, internal/external editing, application exclusions and preview masking.
+- Sensitive-field encryption, auto-lock and an isolated encrypted vault; metadata and wrapped keys in history backups.
+- Registered skins, UI scale and launch positioning; on-demand encrypted LAN/WebDAV/MQTT text sync, read-only text migration and portable export.
+
+### Changed
+- Validate paste target identity, focus and released modifiers; configurable per-application chords and delays.
+- Defer hidden-window history work, reclaim idle previews and SQLite caches, and retain the six earlier performance improvements.
+
+### Validation and limits
+- Scope and native acceptance limits are documented in `docs/productivity-p0-p3.md`. Images remain outside field encryption and network sync; live service/device acceptance is pending.
+
 ## [0.1.1] - 2026-06-16
 
 ### Added

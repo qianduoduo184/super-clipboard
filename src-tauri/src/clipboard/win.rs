@@ -21,17 +21,13 @@ use windows_sys::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY,
-    VK_CONTROL, VK_V,
-};
 use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetWindowThreadProcessId,
     PostQuitMessage, RegisterClassW, HWND_MESSAGE, MSG, WM_CLIPBOARDUPDATE, WM_DESTROY, WNDCLASSW,
 };
 
-use crate::blobs::image::image_identity_from_dib;
+use crate::blobs::image::DecodedDib;
 use crate::clipboard::sequence::{is_stale_worker_event, ClipboardSequenceState, SequenceDecision};
 use crate::clipboard::types::{ClipboardCapture, ClipboardItemDraft, ClipboardItemType};
 
@@ -75,6 +71,7 @@ where
 }
 
 pub fn read_current_clipboard(event_sequence: u32) -> Result<Option<Vec<ClipboardCapture>>> {
+    if is_stale_worker_event(event_sequence, unsafe { GetClipboardSequenceNumber() }) { return Ok(None); }
     let _guard = ClipboardGuard::open()?;
     let current_sequence = unsafe { GetClipboardSequenceNumber() };
     if is_stale_worker_event(event_sequence, current_sequence) {
@@ -91,9 +88,12 @@ pub fn read_current_clipboard(event_sequence: u32) -> Result<Option<Vec<Clipboar
         return Ok(Some(Vec::new()));
     }
     let source_app = current_clipboard_source_app();
+    if crate::productivity::native::source_excluded(source_app.as_deref()) {return Ok(Some(Vec::new()));}
 
     // Try reading file list - log error but continue to next format if it fails
-    match read_file_list() {
+    let files = read_file_list();
+    drop(_guard);
+    match files {
         Ok(Some(files)) => {
             let preview = files
                 .iter()
@@ -126,20 +126,19 @@ pub fn read_current_clipboard(event_sequence: u32) -> Result<Option<Vec<Clipboar
     // Try reading image - log error but continue to text if it fails
     match process_preferred_dib(
         |format| unsafe {
+            let _guard = ClipboardGuard::open()?;
+            if GetClipboardSequenceNumber() != event_sequence { return Ok(None); }
             if IsClipboardFormatAvailable(format) == 0 {
                 Ok(None)
             } else {
                 read_global_bytes(format)
             }
         },
-        |_format, dib_bytes| {
-            image_identity_from_dib(&dib_bytes)?;
-            Ok(dib_bytes)
-        },
+        |_format, dib_bytes| DecodedDib::from_bytes(dib_bytes),
     ) {
-        Ok(Some(dib)) => {
-            return Ok(Some(vec![ClipboardCapture::ImageDib {
-                dib,
+        Ok(Some(image)) => {
+            return Ok(Some(vec![ClipboardCapture::ImageDecoded {
+                image,
                 source_app: source_app.clone(),
             }]));
         }
@@ -149,8 +148,24 @@ pub fn read_current_clipboard(event_sequence: u32) -> Result<Option<Vec<Clipboar
         }
     }
 
+    // Prefer HTML only after files/images; keep a Unicode fallback for all targets.
+    let html = {
+        let _guard = ClipboardGuard::open()?;
+        if unsafe { GetClipboardSequenceNumber() } != event_sequence {return Ok(None);}
+        let format=unsafe {RegisterClipboardFormatW(wide_null("HTML Format").as_ptr())};
+        unsafe {read_global_bytes(format)}.ok().flatten().and_then(|bytes|parse_cf_html(&bytes).ok())
+    };
+    if let Some(html)=html {
+        let preview=crate::commands::html_to_plain_text(&html);
+        return Ok(Some(vec![ClipboardCapture::Draft(ClipboardItemDraft{item_type:ClipboardItemType::Html,size_bytes:html.len() as i64,preview,content:Some(html),content_path:None,content_hash:None,source_app})]));
+    }
     // Try reading text
-    match read_unicode_text() {
+    let text = {
+        let _guard = ClipboardGuard::open()?;
+        if unsafe { GetClipboardSequenceNumber() } != event_sequence { return Ok(None); }
+        read_unicode_text()
+    };
+    match text {
         Ok(Some(text)) if !text.trim().is_empty() => {
             // Compress all whitespace (newlines, tabs, multiple spaces) into single spaces for preview
             // The original multi-line content is preserved in 'content' field
@@ -353,6 +368,24 @@ unsafe fn set_clipboard_global(format: u32, bytes: &[u8]) -> Result<()> {
 /// Wrap an HTML fragment in the `CF_HTML` envelope with the required byte offsets.
 /// Offsets are byte counts from the start of the data; each is written as a fixed
 /// 10-digit field so the header length is constant regardless of the values.
+pub(crate) fn parse_cf_html(bytes:&[u8])->Result<String> {
+    if bytes.len()>16*1024*1024 {return Err(anyhow!("HTML 超过 16 MiB"));}
+    let header=String::from_utf8_lossy(&bytes[..bytes.len().min(2048)]);
+    let offset=|name:&str|->Option<usize> {header.lines().find_map(|line|line.strip_prefix(name)).and_then(|s|s.trim().parse().ok())};
+    let start=offset("StartFragment:").ok_or_else(||anyhow!("HTML 缺少片段偏移"))?;
+    let end=offset("EndFragment:").ok_or_else(||anyhow!("HTML 缺少片段结束"))?;
+    if start>=end || end>bytes.len() {return Err(anyhow!("HTML 片段偏移越界"));}
+    Ok(std::str::from_utf8(&bytes[start..end])?.to_string())
+}
+#[cfg(test)] mod html_capture_tests {
+    use super::*;
+    #[test] fn unicode_fragment_offsets_are_bytes_and_bounds_are_checked() {
+        let html="<b>剪贴板 &amp; test</b>";assert_eq!(parse_cf_html(&build_cf_html(html)).unwrap(),html);
+        assert!(parse_cf_html(b"StartFragment:999\r\nEndFragment:1000\r\n").is_err());
+        assert!(parse_cf_html(b"<html>not CF_HTML</html>").is_err());
+    }
+}
+
 fn build_cf_html(fragment: &str) -> Vec<u8> {
     let header = |start_html: usize, end_html: usize, start_frag: usize, end_frag: usize| {
         format!(
@@ -419,38 +452,6 @@ unsafe fn read_clipboard_dword(format: u32) -> Option<u32> {
     let value = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
     GlobalUnlock(handle);
     Some(value)
-}
-
-pub fn simulate_paste_shortcut() -> Result<()> {
-    // Wait for window focus to transition back to the previous application
-    // after getCurrentWindow().hide() is called from the frontend.
-    // Poll for focus change instead of fixed delay to avoid race conditions.
-    for attempt in 0..10 {
-        thread::sleep(Duration::from_millis(15));
-        // On Windows, we can't easily check if our window lost focus without HWND,
-        // so we use a reasonable retry strategy: short delays that sum to ~150ms
-        if attempt > 5 {
-            break; // After 90ms (6 * 15ms), assume focus has switched
-        }
-    }
-
-    let inputs = [
-        keyboard_input(VK_CONTROL, false),
-        keyboard_input(VK_V, false),
-        keyboard_input(VK_V, true),
-        keyboard_input(VK_CONTROL, true),
-    ];
-    let sent = unsafe {
-        SendInput(
-            inputs.len() as u32,
-            inputs.as_ptr(),
-            size_of::<INPUT>() as i32,
-        )
-    };
-    if sent != inputs.len() as u32 {
-        return Err(anyhow!("send Ctrl+V input"));
-    }
-    Ok(())
 }
 
 fn run_message_window() -> Result<()> {
@@ -699,25 +700,6 @@ unsafe fn read_global_bytes(format: u32) -> Result<Option<Vec<u8>>> {
     let value = bytes.to_vec();
     GlobalUnlock(handle);
     Ok(Some(value))
-}
-
-fn keyboard_input(key: VIRTUAL_KEY, key_up: bool) -> INPUT {
-    INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: key,
-                wScan: 0,
-                dwFlags: if key_up {
-                    KEYEVENTF_KEYUP
-                } else {
-                    Default::default()
-                },
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    }
 }
 
 fn wide_null(value: &str) -> Vec<u16> {

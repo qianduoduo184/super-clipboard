@@ -1,0 +1,10 @@
+export type Tag={id:string;name:string;color:string;sensitive:boolean};
+export type ItemMetadata={item_id:string;note:string;ocr:string;tags:Tag[];encrypted:boolean;modified_at:number};
+export type PasteRule={app:string;chord:string;settle_ms:number;release_ms:number;read_ms:number};
+export type ProductivitySettings={paste_rules:PasteRule[];excluded_apps:string[];mask_previews:boolean;auto_lock_minutes:number;skin:string;scale:number;launch_position:string;compact:boolean;external_editor:string|null;ocr_language:string};
+export type PasteQueue={ids:string[];completed:number;busy:boolean;cancelled:boolean;error:string|null};
+export type SecurityStatus={configured:boolean;unlocked:boolean};
+export type FeatureDashboard={tags:Tag[];metadata:ItemMetadata|null;queue:PasteQueue;security:SecurityStatus;options:ProductivitySettings};
+export type VaultEntry={id:string;title:string;content:string};
+export type SyncRequest={transport:string;endpoint:string;username:string|null;password:string|null;passphrase:string;topic:string|null};
+export const defaultOptions:ProductivitySettings={paste_rules:[],excluded_apps:[],mask_previews:false,auto_lock_minutes:5,skin:'default',scale:1,launch_position:'remember',compact:false,external_editor:null,ocr_language:'auto'};

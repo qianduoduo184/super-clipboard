@@ -58,6 +58,8 @@ pub struct AppSettings {
     pub custom_log_dir: Option<String>,
     #[serde(default)]
     pub file_search: FileSearchSettings,
+    #[serde(default)]
+    pub productivity: crate::productivity::ProductivitySettings,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,6 +93,7 @@ impl Default for AppSettings {
             custom_data_dir: None,
             custom_log_dir: None,
             file_search: FileSearchSettings::default(),
+            productivity: crate::productivity::ProductivitySettings::default(),
         }
     }
 }

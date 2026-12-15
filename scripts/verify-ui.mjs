@@ -14,6 +14,7 @@ await mkdir(output, {recursive: true});
 const manifest = JSON.parse(await readFile('package.json', 'utf8'));
 const defaults = createDefaultSettings();
 defaults.theme_mode = 'system';
+defaults.productivity={paste_rules:[],excluded_apps:[],mask_previews:false,auto_lock_minutes:5,skin:'default',scale:1,launch_position:'remember',compact:false,external_editor:null};
 
 function pdfFixture() {
   const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>'];
@@ -68,6 +69,8 @@ try {
       ].map(item => ({favorite: false, pinned: false, created_at: Date.now() * 1000, updated_at: Date.now() * 1000, ...item}));
       const state = window.__uiFixture = {settings: structuredClone(defaults), failSave: false, partialSave: false, delaySave: 0, failFileSettings: false, selectedEverythingPath: 'D:\\Portable Tools\\Everything\\Everything.exe', calls: [], files: new Map(), listeners: {}};
       state.emit = event => {const listener = state.listeners[event]; if (!listener) throw new Error(`No listener for ${event}`); window[`_${listener.handler}`]({event, id: listener.id, payload: null});};
+      state.visible = true;
+      state.tags=[];state.notes={};state.queue={ids:[],completed:0,busy:false,cancelled:false,error:null};state.security={configured:false,unlocked:false};
       let callbackId = 0;
       window.__TAURI_INTERNALS__ = {
         metadata: {currentWindow: {label: 'main'}, currentWebview: {label: 'main'}},
@@ -75,8 +78,20 @@ try {
         convertFileSrc(path, protocol) {return `${location.origin}/__ui_media/${protocol === 'file-preview' && path === 'pdf' ? 'pdf' : 'image'}`;},
         async invoke(command, args = {}) {
           state.calls.push({command, args});
+          if (command === 'plugin:window|is_visible') return state.visible;
           if (command === 'set_shortcut_capture') { state.captureTarget = args.target; return; }
           if (command === 'get_settings') return structuredClone(state.settings);
+          if (command === 'get_feature_dashboard') return {tags:state.tags,metadata:args.id?{item_id:args.id,note:state.notes[args.id]??'',tags:state.tags,ocr:'',encrypted:false,modified_at:0}:null,queue:state.queue,security:state.security,options:state.settings.productivity};
+          if (command === 'save_tag') {state.tags.push(args.tag);return;}
+          if (command === 'delete_tag') {state.tags=state.tags.filter(tag=>tag.id!==args.id);return;}
+          if (command === 'update_item_metadata') {for(const id of args.ids) state.notes[id]=args.note;return;}
+          if (command === 'start_paste_queue') {state.queue={ids:args.ids,completed:0,busy:false,cancelled:false,error:null};return state.queue;}
+          if (command === 'cancel_paste_queue') {state.queue.cancelled=true;return;}
+          if (command === 'paste_queue_next') {state.queue.completed++;return state.queue;}
+          if (command === 'edit_item_text') {const record=records.find(r=>r.id===args.id);record.content=args.text;return;}
+          if (command === 'reclaim_resources' || command === 'show_edge_dock') return;
+          if (command === 'get_sticker') return {id:'fixture',text:'独立窗口参考文字',image:null};
+          if (['set_sticker_options','open_from_dock','close_auxiliary_window'].includes(command)) return;
           if (command === 'update_settings') {
             await new Promise(done => setTimeout(done, state.delaySave));
             if (state.failSave) {if (state.partialSave) state.settings = structuredClone(args.nextSettings); throw new Error('测试保存失败');}
@@ -134,6 +149,42 @@ try {
     const workspaceBounds = () => page.evaluate(() => Object.fromEntries(['.workspace-header', '.app-mark', '.workspace-header h1', '.toolbar-actions', '.workspace-tabs', '.workspace-header [aria-label="打开设置"]', '.search-row', '.search-row > svg', '.search-row input'].map(selector => {const box = document.querySelector(selector).getBoundingClientRect(); return [selector, {x: box.x, y: box.y, width: box.width, height: box.height}];})));
     const clipboardBounds = await workspaceBounds();
     const clipboardPanelTop = (await page.locator('.content-grid').boundingBox()).y;
+    await search.fill('7');assert.equal(await search.inputValue(),'7');
+    await page.waitForFunction(()=>window.__uiFixture.calls.some(c=>c.command==='search_items'&&c.args.query==='7'));
+    await page.getByRole('button',{name:'粘贴记录：第一条文本记录',exact:true}).waitFor({state:'detached'});
+    await search.fill('');await page.getByRole('button',{name:'粘贴记录：第一条文本记录',exact:true}).waitFor();
+    await search.press('Control+2');
+    assert.equal(await page.evaluate(()=>window.__uiFixture.calls.findLast(c=>c.command==='paste_item').args.id),'image-1');
+    await page.getByRole('button',{name:'预览记录：第一条文本记录',exact:true}).click();
+    await search.press('Shift+Enter');
+    assert.equal(await page.evaluate(()=>window.__uiFixture.calls.findLast(c=>c.command==='paste_item').args.plainText),true);
+    await page.evaluate(()=>{window.__uiFixture.calls=window.__uiFixture.calls.filter(c=>!['paste_item','plugin:window|hide'].includes(c.command));});
+    await page.getByRole('button',{name:'打开效率与隐私',exact:true}).click();
+    const features=page.getByRole('dialog',{name:'效率与隐私'});await features.waitFor();
+    await features.getByRole('textbox',{name:'标签名称',exact:true}).fill('工作');
+    await features.getByRole('button',{name:'添加',exact:true}).click();
+    await features.getByText('工作',{exact:true}).waitFor();
+    await features.getByRole('textbox',{name:'条目备注',exact:true}).fill('UI 回归备注');
+    await features.getByRole('button',{name:'应用到所选条目',exact:true}).click();
+    await features.getByRole('status').filter({hasText:'标签与备注已应用'}).waitFor();
+    assert.equal(await page.evaluate(()=>window.__uiFixture.notes['text-1']),'UI 回归备注');
+    await features.getByRole('button',{name:'建立队列',exact:true}).click();
+    await features.getByRole('status').filter({hasText:'队列已建立'}).waitFor();
+    await features.getByRole('button',{name:'体验',exact:true}).click();
+    await features.getByRole('combobox',{name:'视觉主题',exact:true}).selectOption('forest');
+    await features.getByRole('button',{name:'保存设置',exact:true}).click();
+    await features.getByRole('status').filter({hasText:'设置已保存'}).waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.dataset.skin),'forest');
+    await features.getByRole('spinbutton',{name:'文字缩放',exact:true}).fill('1.2');
+    await features.getByRole('button',{name:'保存设置',exact:true}).click();
+    await page.waitForFunction(()=>Math.abs(parseFloat(getComputedStyle(document.querySelector('.feature-panel')).fontSize)-16.8)<.1);
+    await features.getByRole('spinbutton',{name:'文字缩放',exact:true}).fill('1');
+    await features.getByRole('button',{name:'保存设置',exact:true}).click();
+    await page.waitForFunction(()=>document.documentElement.style.getPropertyValue('--ui-scale')==='1');
+    const featureBox=await features.boundingBox();assert.ok(featureBox.x>=0&&featureBox.y>=0&&featureBox.x+featureBox.width<=profile.width+.5&&featureBox.y+featureBox.height<=profile.height+.5);
+    await page.screenshot({path:resolve(output,`${profile.name}-productivity.png`)});
+    await features.getByRole('button',{name:'关闭效率面板',exact:true}).click();
+    console.log(`PASS ${profile.name}: Ctrl digits, Shift+Enter, tags, notes, queue, themes and feature panel bounds`);
     await search.focus();
     assert.equal(await search.evaluate(element => getComputedStyle(element).outlineStyle), 'none');
     assert.notEqual(await page.locator('.search-row').evaluate(element => getComputedStyle(element).boxShadow), 'none');
@@ -189,6 +240,11 @@ try {
 
     await page.getByRole('button', {name: '文件搜索', exact: true}).click();
     const results = page.locator('.file-results'); await results.getByRole('option').first().waitFor();
+    await page.waitForTimeout(150);
+    const beforeBackgroundEvents = await page.evaluate(() => window.__uiFixture.calls.filter(call => ['search_items', 'get_item_detail'].includes(call.command)).length);
+    await page.evaluate(() => {for (let i = 0; i < 5; i++) window.__uiFixture.emit('clipboard-changed');});
+    await page.waitForTimeout(250);
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => ['search_items', 'get_item_detail'].includes(call.command)).length), beforeBackgroundEvents, 'file workspace must not refresh clipboard history');
     const filesBounds = await workspaceBounds();
     assert.ok(Math.abs(clipboardPanelTop - (await page.locator('.file-search-grid').boundingBox()).y) < 0.5, 'result panels differ between workspaces');
     for (const [selector, box] of Object.entries(clipboardBounds)) {
@@ -466,7 +522,32 @@ try {
     await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '搜索剪贴板记录');
     assert.equal(await page.getByRole('button', {name: '剪贴板', exact: true}).getAttribute('aria-pressed'), 'true');
     assert.equal(errors.length, 0, errors.join('\n'));
+    await page.evaluate(() => {window.__uiFixture.visible = false; window.__uiFixture.emit('tauri://blur');});
+    await page.waitForTimeout(150);
+    const beforeHiddenEvents = await page.evaluate(() => window.__uiFixture.calls.filter(call => ['search_items', 'get_item_detail'].includes(call.command)).length);
+    await page.evaluate(() => {for (let i = 0; i < 5; i++) window.__uiFixture.emit('clipboard-changed');});
+    await page.waitForTimeout(250);
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => ['search_items', 'get_item_detail'].includes(call.command)).length), beforeHiddenEvents, 'hidden window must defer clipboard reads');
+    const beforeReopen = await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'search_items').length);
+    await page.evaluate(() => {window.__uiFixture.visible = true; window.__uiFixture.emit('open-clipboard');});
+    await page.waitForTimeout(250);
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'search_items').length), beforeReopen + 1, 'reopening must coalesce hidden changes into one refresh');
     console.log(`PASS ${profile.name}: settings navigation, save failure/retry, follow-system theme and no runtime errors`);
+    await page.goto(`${base}/?aux=sticker#sticker-fixture`,{waitUntil:'domcontentloaded'});
+    await page.getByText('独立窗口参考文字',{exact:true}).waitFor();
+    await page.waitForFunction(color=>document.documentElement.dataset.theme===color,profile.colorScheme);
+    assert.equal(await page.evaluate(()=>window.__uiFixture.calls.filter(c=>c.command==='search_items').length),0,'sticker must not mount main history listeners');
+    await page.getByRole('slider',{name:'透明度',exact:true}).press('ArrowLeft');
+    await page.waitForFunction(()=>window.__uiFixture.calls.some(c=>c.command==='set_sticker_options'&&c.args.opacity<1));
+    await page.getByRole('button',{name:'临时穿透',exact:true}).click();
+    await page.waitForFunction(()=>window.__uiFixture.calls.some(c=>c.command==='set_sticker_options'&&c.args.passthrough===true));
+    await page.screenshot({path:resolve(output,`${profile.name}-sticker.png`)});
+    await page.goto(`${base}/?aux=dock#dock`,{waitUntil:'domcontentloaded'});
+    await page.getByRole('button',{name:'剪贴板',exact:true}).click();
+    assert.equal(await page.evaluate(()=>window.__uiFixture.calls.filter(c=>c.command==='open_from_dock').length),1);
+    assert.equal(await page.evaluate(()=>window.__uiFixture.calls.filter(c=>c.command==='search_items').length),0,'dock must not mount main history listeners');
+    assert.deepEqual(errors,[]);
+    console.log(`PASS ${profile.name}: independent sticker/dock routes, theme and window control requests`);
     await context.close();
   }
   console.log(`UI verification passed. Screenshots: ${output}`);

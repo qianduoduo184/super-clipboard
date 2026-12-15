@@ -1,12 +1,15 @@
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, Arc, atomic::{AtomicU64, Ordering}};
+use std::time::{Duration, Instant};
 
 use chrono::{SecondsFormat, Utc};
 
 static LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LOG_LOCK: Mutex<()> = Mutex::new(());
+static LOGGER: OnceLock<BufferedLogger> = OnceLock::new();
 
 const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
 const LOG_GENERATIONS: usize = 3;
@@ -15,6 +18,7 @@ pub fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic_info| {
         error(format!("panic: {panic_info}"));
+        flush();
         default_hook(panic_info);
     }));
 }
@@ -23,6 +27,9 @@ pub fn init(app_data: &Path) -> anyhow::Result<PathBuf> {
     let log_dir = app_data.join("logs");
     fs::create_dir_all(&log_dir)?;
     let path = log_dir.join("super-clipboard.log");
+    if LOGGER.get().is_none() {
+        let _ = LOGGER.set(BufferedLogger::start(path.clone(), MAX_LOG_BYTES, LOG_GENERATIONS)?);
+    }
     let _ = LOG_PATH.set(path.clone());
 
     info("============================================================");
@@ -56,6 +63,10 @@ pub fn error(message: impl AsRef<str>) {
 fn write_line(level: &str, message: &str) {
     let timestamp = Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true);
     let line = format!("{timestamp} [{level}] {message}\n");
+    if let Some(logger) = LOGGER.get() {
+        logger.enqueue(level, line);
+        return;
+    }
 
     let Some(path) = LOG_PATH.get() else {
         eprint!("{line}");
@@ -68,6 +79,126 @@ fn write_line(level: &str, message: &str) {
     };
 
     write_line_to_path(path, line.as_bytes(), MAX_LOG_BYTES, LOG_GENERATIONS);
+}
+
+pub fn flush() -> bool {
+    LOGGER.get().map(BufferedLogger::flush).unwrap_or(true)
+}
+
+enum LogCommand { Line(String, bool), Flush(mpsc::SyncSender<()>) }
+
+struct BufferedLogger {
+    sender: Option<mpsc::SyncSender<LogCommand>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl BufferedLogger {
+    fn start(path: PathBuf, max_bytes: u64, generations: usize) -> std::io::Result<Self> {
+        let mut writer = BufferedLogFile::new(path, max_bytes, generations)?;
+        let (sender, receiver) = mpsc::sync_channel(1024);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let worker_dropped = dropped.clone();
+        let worker = std::thread::Builder::new().name("diagnostic-log".into()).spawn(move || {
+            let mut last_flush = Instant::now();
+            loop {
+                let command = receiver.recv_timeout(Duration::from_millis(100).saturating_sub(last_flush.elapsed()));
+                let lost = worker_dropped.swap(0, Ordering::Relaxed);
+                if lost > 0 {
+                    let _ = writer.write_line(format!("{} [WARN] diagnostics: dropped {lost} INFO messages while log queue was full\n", Utc::now().to_rfc3339()).as_bytes());
+                }
+                match command {
+                    Ok(LogCommand::Line(line, important)) => {
+                        if let Err(error) = writer.write_line(line.as_bytes()) { eprintln!("diagnostics: {error}\n{line}"); }
+                        if important { let _ = writer.flush(); }
+                    }
+                    Ok(LogCommand::Flush(reply)) => {
+                        if writer.flush().is_ok() { let _ = reply.send(()); }
+                        last_flush = Instant::now();
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => { let _ = writer.flush(); break; }
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                }
+                if last_flush.elapsed() >= Duration::from_millis(100) {
+                    if let Err(error) = writer.flush() { eprintln!("diagnostics: log flush failed: {error}"); }
+                    last_flush = Instant::now();
+                }
+            }
+        })?;
+        Ok(Self {sender: Some(sender), worker: Some(worker), dropped})
+    }
+
+    fn enqueue(&self, level: &str, line: String) {
+        let sender = self.sender.as_ref().expect("live logger");
+        if level == "INFO" {
+            match sender.try_send(LogCommand::Line(line, false)) {
+                Ok(()) => {},
+                Err(mpsc::TrySendError::Full(_)) => { self.dropped.fetch_add(1, Ordering::Relaxed); },
+                Err(mpsc::TrySendError::Disconnected(LogCommand::Line(line, _))) => eprint!("{line}"),
+                _ => {},
+            }
+        } else if let Err(error) = sender.send(LogCommand::Line(line, true)) {
+            if let LogCommand::Line(line, _) = error.0 { eprint!("{line}"); }
+        }
+    }
+
+    fn flush(&self) -> bool {
+        let (reply, response) = mpsc::sync_channel(1);
+        let mut command = LogCommand::Flush(reply);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match self.sender.as_ref().expect("live logger").try_send(command) {
+                Ok(()) => break,
+                Err(mpsc::TrySendError::Full(next)) if Instant::now() < deadline => { command = next; std::thread::sleep(Duration::from_millis(1)); },
+                Err(_) => return false,
+            }
+        }
+        response.recv_timeout(deadline.saturating_duration_since(Instant::now())).is_ok()
+    }
+}
+
+impl Drop for BufferedLogger {
+    fn drop(&mut self) {
+        self.sender.take();
+        if let Some(worker) = self.worker.take() { let _ = worker.join(); }
+    }
+}
+
+struct BufferedLogFile {
+    path: PathBuf,
+    writer: Option<BufWriter<std::fs::File>>,
+    length: u64,
+    max_bytes: u64,
+    generations: usize,
+}
+
+impl BufferedLogFile {
+    fn new(path: PathBuf, max_bytes: u64, generations: usize) -> std::io::Result<Self> {
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let length = file.metadata()?.len();
+        Ok(Self {path, writer: Some(BufWriter::with_capacity(64 * 1024, file)), length, max_bytes, generations})
+    }
+    fn write_line(&mut self, line: &[u8]) -> std::io::Result<()> {
+        if self.length.saturating_add(line.len() as u64) > self.max_bytes {
+            self.flush()?;
+            self.writer.take();
+            rotate_logs(&self.path, self.generations)?;
+            let file = OpenOptions::new().create(true).append(true).open(&self.path)?;
+            self.length = file.metadata()?.len();
+            self.writer = Some(BufWriter::with_capacity(64 * 1024, file));
+        }
+        if self.writer.is_none() {
+            let file = OpenOptions::new().create(true).append(true).open(&self.path)?;
+            self.length = file.metadata()?.len();
+            self.writer = Some(BufWriter::with_capacity(64 * 1024, file));
+        }
+        self.writer.as_mut().expect("open log").write_all(line)?;
+        self.length = self.length.saturating_add(line.len() as u64);
+        Ok(())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match &mut self.writer { Some(writer) => writer.flush(), None => Ok(()) }
+    }
 }
 
 fn write_line_to_path(path: &Path, line: &[u8], max_bytes: u64, generations: usize) {
@@ -141,6 +272,25 @@ mod tests {
     use std::fs;
 
     use super::{generation_path, write_line_to_path, MAX_LOG_BYTES};
+
+    #[test]
+    fn logger_flush_barrier_preserves_order_and_rotation() {
+        let root = temp_dir("buffered");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("app.log");
+        let logger = super::BufferedLogger::start(path.clone(), 1024, 3).unwrap();
+        for i in 0..20 { logger.enqueue("INFO", format!("line-{i}\n")); }
+        assert!(logger.flush());
+        assert_eq!(fs::read_to_string(&path).unwrap(), (0..20).map(|i| format!("line-{i}\n")).collect::<String>());
+        drop(logger);
+        let mut writer = super::BufferedLogFile::new(path.clone(), 1024, 3).unwrap();
+        writer.write_line(&vec![b'x'; 1024]).unwrap();
+        writer.flush().unwrap();
+        assert!(generation_path(&path, 1).is_file());
+        assert_eq!(fs::metadata(&path).unwrap().len(), 1024);
+        drop(writer);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn temp_dir(label: &str) -> std::path::PathBuf {
         std::env::temp_dir().join(format!(

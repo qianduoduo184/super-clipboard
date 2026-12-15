@@ -13,6 +13,7 @@ export type VirtualWindow = {
 };
 
 export function calculateVirtualWindow(input: VirtualWindowInput): VirtualWindow;
+export function calculateVariableVirtualWindow(input: {cumulativeHeights: number[]; scrollTop: number; viewportHeight: number; overscan?: number}): VirtualWindow;
 
 export function moveSelection(
   ids: string[],

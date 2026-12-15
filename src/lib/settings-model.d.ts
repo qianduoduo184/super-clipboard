@@ -17,6 +17,7 @@ export type AppSettings = {
   custom_data_dir?: string | null;
   custom_log_dir?: string | null;
   file_search?: import('../features/file-search/types').FileSearchSettings;
+  productivity?: import('../features/productivity/types').ProductivitySettings;
 };
 
 export function createDefaultSettings(): AppSettings;

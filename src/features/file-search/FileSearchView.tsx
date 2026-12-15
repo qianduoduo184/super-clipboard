@@ -84,7 +84,7 @@ function PreviewPane({file, enabled, report}: {file: FileResult | null; enabled:
     </div>
   </aside>;
 }
-export default function FileSearchView({onBack, onSettings, recording, onRecordingChange, focusRequest}: {onBack: () => void; onSettings: () => void; recording: boolean; onRecordingChange: () => void; focusRequest: number}) {
+export default function FileSearchView({onBack, onSettings, recording, onRecordingChange, focusRequest, onFeatures}: {onBack: () => void; onSettings: () => void; recording: boolean; onRecordingChange: () => void; focusRequest: number; onFeatures?:()=>void}) {
   const [query, setQuery] = useState(''); const [debounced, setDebounced] = useState('');
   const [searchTick, setSearchTick] = useState(0);
   const [rootPath, setRootPath] = useState<string | null>(null); const [category, setCategory] = useState<FileCategory>('all');
@@ -177,7 +177,7 @@ export default function FileSearchView({onBack, onSettings, recording, onRecordi
     }
   }
   return <main className="app-shell file-search-shell" onKeyDown={keyboard} onClick={() => setMenu(null)}>
-    <WorkspaceHeader view="files" recording={recording} status={engine?.version ? `Everything ${engine.version}` : 'Everything 本地索引'} tone={engine?.state === 'ready' ? 'connected' : 'warning'} onViewChange={view => {if (view === 'clipboard') onBack();}} onRecordingChange={onRecordingChange} onSettings={onSettings} />
+    <WorkspaceHeader onFeatures={onFeatures} view="files" recording={recording} status={engine?.version ? `Everything ${engine.version}` : 'Everything 本地索引'} tone={engine?.state === 'ready' ? 'connected' : 'warning'} onViewChange={view => {if (view === 'clipboard') onBack();}} onRecordingChange={onRecordingChange} onSettings={onSettings} />
     <WorkspaceSearch value={query} onChange={changeQuery} label="搜索本机文件" placeholder="搜索文件名 · 支持 Everything 多关键词与通配符" clearLabel="清空文件搜索" focusRequest={focusRequest} />
     <section className="file-scope-row"><FolderOpen size={16} /><select aria-label="搜索目录" value={rootPath ?? ''} onChange={e => changeRoot(e.target.value || null)}><option value="">全部索引范围</option>{options.recent_dirs.map(path => <option key={path} value={path}>{path}</option>)}{rootPath && !options.recent_dirs.includes(rootPath) && <option>{rootPath}</option>}</select><button onClick={() => void chooseRoot()}>选择目录</button><button className="icon-button" aria-label="刷新文件搜索" onClick={() => {cache.current.clear(); setRevision(r => r + 1); void refreshEngine();}}><RefreshCw size={16} /></button></section>
     {engine?.state !== 'ready' ? <section className="file-engine-empty"><Search size={42} /><h2>连接 Everything</h2><p role="status">{message}</p><div className="file-detail-actions">

@@ -53,6 +53,8 @@ pub fn setup(app: &App) -> anyhow::Result<()> {
 
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        crate::system::paste_target::remember();
+        crate::productivity::native::position_main(app, &window);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();

@@ -11,6 +11,9 @@ export type BackendClipboardItemSummary = {
   size_bytes: number;
   created_at: number;
   updated_at: number;
+  tags?: import('../features/productivity/types').Tag[];
+  note_preview?: string;
+  encrypted?: boolean;
 };
 
 export type BackendClipboardItemDetail = BackendClipboardItemSummary & {
@@ -45,6 +48,9 @@ export type ViewClipboardItem = {
   updatedAt: number;
   size: string;
   source: string;
+  tags?: import('../features/productivity/types').Tag[];
+  notePreview?: string;
+  encrypted?: boolean;
 };
 
 export type ViewClipboardItemDetail = ViewClipboardItem & {

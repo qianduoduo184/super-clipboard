@@ -26,7 +26,7 @@ import {
   sortItemsByUpdatedTime,
 } from './lib/clipboard-model';
 import {
-  calculateVirtualWindow,
+  calculateVariableVirtualWindow,
   mergeHistoryPage,
   moveSelection,
   shouldLoadNextHistoryPage,
@@ -36,6 +36,10 @@ import SettingsView from './features/settings/SettingsView';
 import ImagePreview from './components/ImagePreview';
 import WorkspaceHeader from './components/WorkspaceHeader';
 import WorkspaceSearch from './components/WorkspaceSearch';
+import ProductivityPanel from './features/productivity/ProductivityPanel';
+import {applyProductivityOptions,maskPreview,numberPasteIndex} from './lib/productivity';
+import {defaultOptions,type ProductivitySettings} from './features/productivity/types';
+import {reclaimResources,showEdgeDock} from './features/history/api';
 const FileSearchView = lazy(() => import('./features/file-search/FileSearchView'));
 import {
   advanceImageFallback,
@@ -198,7 +202,7 @@ export default function App() {
     let disposed = false;
     const unlisteners: (() => void)[] = [];
     for (const [event, view] of [['open-clipboard', 'clipboard'], ['open-file-search', 'files']] as const) {
-      void listen(event, () => {setActiveView(view); setSettingsOpen(false); setWorkspaceFocusRequest(value => value + 1);}).then(value => {if (disposed) value(); else unlisteners.push(value);}).catch(() => {});
+      void listen(event, () => {setWindowVisible(true); setActiveView(view); setSettingsOpen(false); setWorkspaceFocusRequest(value => value + 1);}).then(value => {if (disposed) value(); else unlisteners.push(value);}).catch(() => {});
     }
     return () => {disposed = true; unlisteners.forEach(unlisten => unlisten());};
   }, []);
@@ -207,6 +211,16 @@ export default function App() {
   const [recording, setRecording] = useState(true);
   const [previewEnabled, setPreviewEnabled] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [featuresOpen,setFeaturesOpen]=useState(false);
+  const featuresOpenRef=useRef(false); featuresOpenRef.current=featuresOpen;
+  const [featureOptions,setFeatureOptions]=useState<ProductivitySettings>(defaultOptions);
+  const [windowVisible, setWindowVisible] = useState(() => !isTauri());
+  const historyVisible = windowVisible && !featuresOpen && !settingsOpen && activeView === 'clipboard';
+  const historyVisibleRef = useRef(historyVisible);
+  historyVisibleRef.current = historyVisible;
+  const historyDirtyRef = useRef(true);
+  const historyEventRevisionRef = useRef(0);
+  const lastHistoryQueryRef = useRef<string | null>(null);
   const [items, setItems] = useState(seedItems);
   const [selectedId, setSelectedId] = useState<string | undefined>(seedItems[0]?.id);
   const [detailSlot, setDetailSlot] = useState<DetailSlot | null>(null);
@@ -347,6 +361,18 @@ export default function App() {
   const [previewPaneWidth, setPreviewPaneWidth] = useState(0.47);
   const [isResizing, setIsResizing] = useState(false);
   const historyListRef = useRef<HTMLDivElement | null>(null);
+  const historyScrollFrameRef = useRef<number | null>(null);
+  const [historyViewportHeight, setHistoryViewportHeight] = useState(HISTORY_VIEWPORT_HEIGHT);
+  useEffect(() => {
+    const container = historyListRef.current;
+    if (!container) return;
+    const observer = new ResizeObserver(() => setHistoryViewportHeight(Math.max(1, container.clientHeight)));
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [activeView, settingsOpen, featuresOpen]);
+  useEffect(() => () => {
+    if (historyScrollFrameRef.current !== null) window.cancelAnimationFrame(historyScrollFrameRef.current);
+  }, []);
   const detailRequestRef = useRef<DetailRequest>({ identity: null, generation: 0 });
   const historyRequestGenerationRef = useRef(0);
   const loadingMoreHistoryRef = useRef(false);
@@ -372,6 +398,7 @@ export default function App() {
       .then((settings) => {
         const mergedSettings = mergeSettings(settings);
         applyThemeMode(mergedSettings.theme_mode);
+        setFeatureOptions(mergedSettings.productivity??defaultOptions);applyProductivityOptions(mergedSettings.productivity);
         setRecording(mergedSettings.recording_enabled);
         setPreviewEnabled(mergedSettings.preview_enabled);
         setNavFiltersConfig(mergedSettings.nav_filters_config);
@@ -443,9 +470,16 @@ export default function App() {
     let ignore = false;
     let unlistenClipboard: (() => void) | undefined;
     let unlistenSettings: (() => void) | undefined;
+    let refreshTimer: number | undefined;
 
     listen('clipboard-changed', () => {
-      setRefreshVersion((current) => current + 1);
+      historyDirtyRef.current = true;
+      historyEventRevisionRef.current += 1;
+      if (!historyVisibleRef.current || refreshTimer !== undefined) return;
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined;
+        if (!ignore && historyVisibleRef.current) setRefreshVersion((current) => current + 1);
+      }, 80);
     })
       .then((nextUnlisten) => {
         if (ignore) {
@@ -472,6 +506,7 @@ export default function App() {
 
     return () => {
       ignore = true;
+      window.clearTimeout(refreshTimer);
       unlistenClipboard?.();
       unlistenSettings?.();
     };
@@ -481,14 +516,27 @@ export default function App() {
   useEffect(() => {
     if (!isTauri()) return;
     let unlistenBlur: (() => void) | undefined;
+    let disposed = false;
+    let visibilityRevision = 0;
+    const currentWindow = getCurrentWindow();
+    void currentWindow.isVisible().then(visible => {
+      if (!disposed && visibilityRevision === 0) setWindowVisible(visible);
+    }).catch(() => {});
 
-    getCurrentWindow()
+    currentWindow
       .onFocusChanged(({ payload: focused }) => {
-        if (!focused && !settingsOpenRef.current && activeViewRef.current === 'clipboard') {
+        const revision = ++visibilityRevision;
+        if (focused) setWindowVisible(true);
+        if (!focused && !featuresOpenRef.current && !settingsOpenRef.current && activeViewRef.current === 'clipboard') {
           // Window lost focus (and not on the Settings screen, whose native file/
           // folder dialogs also blur the window). Clear search and hide.
           setQuery('');
-          void getCurrentWindow().hide();
+          setWindowVisible(false);
+          void currentWindow.hide();
+        } else if (!focused) {
+          void currentWindow.isVisible().then(visible => {
+            if (!disposed && revision === visibilityRevision) setWindowVisible(visible);
+          }).catch(() => {});
         }
       })
       .then((unlisten) => {
@@ -499,12 +547,18 @@ export default function App() {
       });
 
     return () => {
+      disposed = true;
       unlistenBlur?.();
     };
   }, []);
 
 
   useEffect(() => {
+    if (!historyVisible) return;
+    const queryKey = JSON.stringify([activeFilter, debouncedQuery, refreshVersion]);
+    if (!historyDirtyRef.current && lastHistoryQueryRef.current === queryKey) return;
+    historyDirtyRef.current = true;
+    const eventRevision = historyEventRevisionRef.current;
     let ignore = false;
     const generation = historyRequestGenerationRef.current + 1;
     historyRequestGenerationRef.current = generation;
@@ -516,6 +570,8 @@ export default function App() {
       .then((page) => {
         if (ignore || historyRequestGenerationRef.current !== generation) return;
         const nextItems = page.items;
+        lastHistoryQueryRef.current = queryKey;
+        historyDirtyRef.current = historyEventRevisionRef.current !== eventRevision;
         setItems(nextItems);
         setNextHistoryCursor(page.nextCursor);
         loadingMoreHistoryRef.current = false;
@@ -544,11 +600,11 @@ export default function App() {
     return () => {
       ignore = true;
     };
-  }, [activeFilter, debouncedQuery, refreshVersion]);
+  }, [activeFilter, debouncedQuery, refreshVersion, historyVisible]);
 
   async function loadNextHistoryPage() {
     const cursor = nextHistoryCursor;
-    if (!backendAvailable || !cursor || loadingMoreHistoryRef.current) return;
+    if (!historyVisible || !backendAvailable || !cursor || loadingMoreHistoryRef.current) return;
 
     const generation = historyRequestGenerationRef.current;
     loadingMoreHistoryRef.current = true;
@@ -571,16 +627,21 @@ export default function App() {
   }
 
   function handleHistoryScroll(container: HTMLDivElement) {
-    setScrollTop(container.scrollTop);
-    if (shouldLoadNextHistoryPage({
+    if (historyScrollFrameRef.current !== null) return;
+    historyScrollFrameRef.current = window.requestAnimationFrame(() => {
+      historyScrollFrameRef.current = null;
+      if (historyListRef.current !== container) return;
+      const nextWindow = calculateVariableVirtualWindow({cumulativeHeights: cumulativeHeightsRef.current, scrollTop: container.scrollTop, viewportHeight: container.clientHeight});
+      const current = virtualWindowRef.current;
+      if (nextWindow.startIndex !== current.startIndex || nextWindow.endIndex !== current.endIndex) setScrollTop(container.scrollTop);
+      if (shouldLoadNextHistoryPage({
       scrollTop: container.scrollTop,
       clientHeight: container.clientHeight,
       scrollHeight: container.scrollHeight,
       hasNextPage: nextHistoryCursor !== null,
       loading: loadingMoreHistory,
-    })) {
-      void loadNextHistoryPage();
-    }
+      })) void loadNextHistoryPage();
+    });
   }
 
   const visibleItems = useMemo(() => filterItems(items, { type: 'all', query: '' }) as ClipboardItem[], [items]);
@@ -599,36 +660,14 @@ export default function App() {
   }, [itemHeights]);
 
   const totalHeight = cumulativeHeights[cumulativeHeights.length - 1] || 0;
+  const cumulativeHeightsRef = useRef(cumulativeHeights);
+  cumulativeHeightsRef.current = cumulativeHeights;
 
-  const virtualWindow = useMemo(() => {
-    const viewportHeight = historyListRef.current?.clientHeight ?? HISTORY_VIEWPORT_HEIGHT;
-    let startIndex = 0;
-    let endIndex = visibleItems.length;
+  const virtualWindow = useMemo(() => calculateVariableVirtualWindow({cumulativeHeights, scrollTop, viewportHeight: historyViewportHeight}), [scrollTop, cumulativeHeights, historyViewportHeight]);
+  const virtualWindowRef = useRef(virtualWindow);
+  virtualWindowRef.current = virtualWindow;
 
-    // Find start index
-    for (let i = 0; i < cumulativeHeights.length - 1; i++) {
-      if (cumulativeHeights[i + 1] > scrollTop) {
-        startIndex = Math.max(0, i - 3); // overscan
-        break;
-      }
-    }
-
-    // Find end index
-    for (let i = startIndex; i < cumulativeHeights.length - 1; i++) {
-      if (cumulativeHeights[i] >= scrollTop + viewportHeight) {
-        endIndex = Math.min(visibleItems.length, i + 3); // overscan
-        break;
-      }
-    }
-
-    return {
-      startIndex,
-      endIndex,
-      offsetTop: cumulativeHeights[startIndex],
-    };
-  }, [visibleItems.length, scrollTop, cumulativeHeights]);
-
-  const virtualItems = visibleItems.slice(virtualWindow.startIndex, virtualWindow.endIndex);
+  const virtualItems = windowVisible ? visibleItems.slice(virtualWindow.startIndex, virtualWindow.endIndex) : [];
   const selectedItem = visibleItems.find((item) => item.id === selectedId) ?? visibleItems[0];
   const selectedIdentity = useMemo(
     () => selectedItem ? createItemIdentity(selectedItem) : null,
@@ -649,6 +688,10 @@ export default function App() {
 
   useEffect(() => {
     const selectedItemId = selectedItem?.id;
+    if (!historyVisible) {
+      detailRequestRef.current = beginDetailRequest(detailRequestRef.current, null);
+      return;
+    }
     if (!previewEnabled || !backendAvailable || !selectedItemId || !selectedIdentity) {
       detailRequestRef.current = beginDetailRequest(detailRequestRef.current, null);
       setDetailSlot(null);
@@ -691,7 +734,7 @@ export default function App() {
         detailRequestRef.current = beginDetailRequest(detailRequestRef.current, null);
       }
     };
-  }, [backendAvailable, previewEnabled, selectedDetail, selectedIdentity, selectedItem?.id]);
+  }, [backendAvailable, previewEnabled, selectedDetail, selectedIdentity, selectedItem?.id, historyVisible]);
 
   useEffect(() => {
     if (!selectedItem && visibleItems[0]) {
@@ -749,6 +792,13 @@ export default function App() {
     }
     await navigator.clipboard?.writeText(selectedItem.preview);
   }
+
+  useEffect(()=>{
+    if (windowVisible || !isTauri()) return;
+    if(featureOptions.launch_position==='edge') void showEdgeDock().catch(()=>{});
+    const timer=window.setTimeout(()=>{setDetailSlot(null);void reclaimResources().catch(()=>{});},30000);
+    return ()=>window.clearTimeout(timer);
+  },[windowVisible]);
 
   async function pasteSelectedItem() {
     if (!selectedItem) return;
@@ -834,6 +884,8 @@ export default function App() {
     }
 
     if (settingsOpen || visibleItems.length === 0) return;
+    const quickIndex=numberPasteIndex(event);
+    if(quickIndex!==null){event.preventDefault();const item=visibleItems[quickIndex];if(item) void pasteAndHideItem(item);return;}
     const target = event.target as HTMLElement;
     if (target.closest('button, [role="separator"]') || target.tagName === 'SELECT' || (target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'checkbox')) return;
     const ids = visibleItems.map((item) => item.id);
@@ -853,7 +905,7 @@ export default function App() {
       if (selectedIds.size > 1) {
         void handleBatchPaste();
       } else {
-        void pasteSelectedItem();
+        if(selectedItem) void pasteAndHideItem(selectedItem,event.shiftKey);
       }
       return;
     }
@@ -952,6 +1004,8 @@ export default function App() {
     }
   }
 
+  if (featuresOpen) return <ProductivityPanel item={selectedItem??null} ids={[...selectedIds]} onClose={()=>setFeaturesOpen(false)} onChanged={()=>setRefreshVersion(v=>v+1)} onQuery={value=>{setActiveView('clipboard');setQuery(value);}} onOptions={setFeatureOptions} />;
+
   if (settingsOpen) {
     return (
       <SettingsView
@@ -977,7 +1031,7 @@ export default function App() {
     );
   }
 
-  if (activeView === 'files') return <Suspense fallback={<main className="app-shell"><p>正在加载文件搜索…</p></main>}><FileSearchView onBack={() => setActiveView('clipboard')} onSettings={() => setSettingsOpen(true)} recording={recording} onRecordingChange={() => void handleRecordingChange(!recording)} focusRequest={workspaceFocusRequest} /></Suspense>;
+  if (activeView === 'files') return <Suspense fallback={<main className="app-shell"><p>正在加载文件搜索…</p></main>}><FileSearchView onFeatures={()=>setFeaturesOpen(true)} onBack={() => setActiveView('clipboard')} onSettings={() => setSettingsOpen(true)} recording={recording} onRecordingChange={() => void handleRecordingChange(!recording)} focusRequest={workspaceFocusRequest} /></Suspense>;
 
   return (
     <main
@@ -989,7 +1043,7 @@ export default function App() {
       }}
       onClick={() => setContextMenu(null)}
     >
-      <WorkspaceHeader view="clipboard" recording={recording} status={capacityStatus.blocked ? capacityStatus.message : recording ? statusMessage : '已暂停记录'} tone={statusTone} onViewChange={setActiveView} onRecordingChange={() => void handleRecordingChange(!recording)} onSettings={() => setSettingsOpen(true)} />
+      <WorkspaceHeader onFeatures={()=>setFeaturesOpen(true)} view="clipboard" recording={recording} status={capacityStatus.blocked ? capacityStatus.message : recording ? statusMessage : '已暂停记录'} tone={statusTone} onViewChange={setActiveView} onRecordingChange={() => void handleRecordingChange(!recording)} onSettings={() => setSettingsOpen(true)} />
       <WorkspaceSearch value={query} onChange={setQuery} label="搜索剪贴板记录" placeholder="搜索剪贴板内容或文件名" clearLabel="清空剪贴板搜索" focusRequest={workspaceFocusRequest} />
 
       <section className="filter-row" aria-label="剪贴板类型过滤">
@@ -1222,6 +1276,7 @@ export default function App() {
                 />
               )}
             </div>
+            <button className="batch-btn" onClick={()=>setFeaturesOpen(true)} title="标签、备注与顺序粘贴">效率操作</button>
             <button className="batch-btn primary" onClick={() => void handleBatchPaste()} title="按拼接分隔符组合粘贴所选项目">
               <Copy size={14} /> 拼接粘贴
             </button>
@@ -1261,7 +1316,7 @@ export default function App() {
               key={item.id}
               role="button"
               tabIndex={0}
-              aria-label={`粘贴记录：${getVisualPreview(item)}`}
+              aria-label={`粘贴记录：${maskPreview(getVisualPreview(item),featureOptions.mask_previews)}`}
               aria-current={selectedItem?.id === item.id ? 'true' : undefined}
               onFocus={(event) => {if (event.target === event.currentTarget) setSelectedId(item.id);}}
               onKeyDown={(event) => {if (event.target === event.currentTarget && event.key === ' ') {event.preventDefault(); event.currentTarget.click();}}}
@@ -1323,7 +1378,7 @@ export default function App() {
               <input
                 type="checkbox"
                 className="item-checkbox"
-                aria-label={`选择记录：${getVisualPreview(item)}`}
+                aria-label={`选择记录：${maskPreview(getVisualPreview(item),featureOptions.mask_previews)}`}
                 checked={selectedIds.has(item.id)}
                 onChange={(e) => {
                   e.stopPropagation();
@@ -1345,13 +1400,16 @@ export default function App() {
                 )}
               </span>
               <span className="item-main">
-                <span className="item-preview">{getVisualPreview(item)}</span>
+                <span className="item-preview-line"><span className="item-preview">{maskPreview(getVisualPreview(item),featureOptions.mask_previews)}</span>
+                {item.tags?.slice(0,3).map(tag=><span key={tag.id} className="history-tag" style={{color:tag.color}} title={tag.name}>{tag.name}</span>)}
+                {item.notePreview&&<span className="history-note" title={maskPreview(item.notePreview,featureOptions.mask_previews)}>备注</span>}</span>
                 <span className="item-meta" title={[item.source, formatTime(item.updatedAt), item.size].filter(Boolean).join(' · ')}>
                   {[item.source, formatTime(item.updatedAt), item.size].filter(Boolean).join(' · ')}
                 </span>
               </span>
               <span className="item-indicators">
-                {previewEnabled && <button className="item-preview-button" aria-label={`预览记录：${getVisualPreview(item)}`} title="仅预览，不粘贴" onClick={(event) => {event.stopPropagation(); setSelectedId(item.id);}}><Eye size={15} /></button>}
+                {visibleItems.findIndex(row=>row.id===item.id)<9&&<kbd className="quick-paste-hint">Ctrl+{visibleItems.findIndex(row=>row.id===item.id)+1}</kbd>}
+                {previewEnabled && <button className="item-preview-button" aria-label={`预览记录：${maskPreview(getVisualPreview(item),featureOptions.mask_previews)}`} title="仅预览，不粘贴" onClick={(event) => {event.stopPropagation(); setSelectedId(item.id);}}><Eye size={15} /></button>}
                 {item.pinned ? <Pin className="pinned-icon" size={15} fill="currentColor" /> : null}
                 {item.favorite ? <Heart className="favorite" size={15} fill="currentColor" /> : null}
               </span>
@@ -1378,13 +1436,13 @@ export default function App() {
               onKeyDown={event => {if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); setPreviewPaneWidth(value => event.key === 'Home' ? 0.25 : event.key === 'End' ? 0.75 : Math.max(0.25, Math.min(0.75, value + (event.key === 'ArrowLeft' ? 0.05 : -0.05))));}}
             />
             <aside className="detail-pane">
-            {selectedItem ? (
+            {selectedItem && windowVisible ? (
               <>
                 <div className="detail-header">
                   <div className="detail-heading">
                 <span className="detail-overline">当前预览 · {getTypeLabel(selectedItem.type)}</span>
                     <strong>内容详情</strong>
-                    <span className="detail-record-name" title={getVisualPreview(selectedItem)}>{getVisualPreview(selectedItem)}</span>
+                    <span className="detail-record-name" title={maskPreview(getVisualPreview(selectedItem),featureOptions.mask_previews)}>{maskPreview(getVisualPreview(selectedItem),featureOptions.mask_previews)}</span>
                   </div>
                   <div className="detail-header-meta">
                     <span className="detail-type">{getTypeLabel(selectedItem.type)}</span>
@@ -1404,7 +1462,7 @@ export default function App() {
                     className={selectedDetailLoadStatus.loading ? 'detail-content is-loading' : 'detail-content'}
                     aria-busy={selectedDetailLoadStatus.loading}
                   >
-                    {detailDisplayContent}
+                    {maskPreview(detailDisplayContent,featureOptions.mask_previews)}
                   </pre>
                 )}
                 <div className="detail-actions">

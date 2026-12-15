@@ -42,6 +42,9 @@ pub struct ClipboardItemSummary {
     pub updated_at: i64,
     pub content_path: Option<String>,
     pub thumbnail_path: Option<String>,
+    pub tags: Vec<crate::productivity::metadata::Tag>,
+    pub note_preview: String,
+    pub encrypted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -96,6 +99,52 @@ mod tests {
             source_app: Some("test".to_string()),
             size_bytes: content.len() as i64,
         }
+    }
+
+    #[test]
+    fn capacity_projection_does_not_read_content_or_preview_payloads() {
+        let repository = open_test_repository();
+        let item = repository.insert_or_touch(text_draft("capacity metadata")).unwrap();
+        repository.conn.execute("UPDATE clipboard_items SET content = X'80', preview = X'80' WHERE id = ?1", params![item.id]).unwrap();
+        let items = repository.capacity_items().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].id, item.id);
+        assert_eq!(items[0].size_bytes, item.size_bytes);
+        assert!(items[0].content.is_none());
+        assert!(items[0].preview.is_empty());
+    }
+
+    #[test]
+    fn text_and_fts_insert_are_atomic() {
+        let repository = open_test_repository();
+        let draft = text_draft("must roll back with index failure");
+        let hash = draft.stable_hash();
+        repository.conn.execute("DROP TABLE clipboard_items_fts", []).unwrap();
+        assert!(repository.insert_or_touch(draft).is_err());
+        assert!(repository.find_by_hash(&hash).unwrap().is_none());
+    }
+
+    #[test]
+    fn legacy_fts_rowids_are_realigned_on_reopen() {
+        let repository = open_test_repository();
+        let path = repository.database_path.clone();
+        let item = repository.insert_or_touch(text_draft("realigned searchable history")).unwrap();
+        repository.conn.execute("UPDATE clipboard_items_fts SET rowid = rowid + 1000", []).unwrap();
+        repository.conn.execute("DELETE FROM schema_migrations WHERE name = 'fts-main-rowid-v1'", []).unwrap();
+        drop(repository);
+        let repository = ClipboardRepository::open(path).unwrap();
+        let mismatches: i64 = repository.conn.query_row("SELECT COUNT(*) FROM clipboard_items_fts f JOIN clipboard_items i ON f.id = i.id WHERE f.rowid != i.rowid", [], |row| row.get(0)).unwrap();
+        assert_eq!(mismatches, 0);
+        let page = repository.search("realigned".into(), SearchFilters {item_type: None, favorites_only: false}, 50, None).unwrap();
+        assert_eq!(page[0].id, item.id);
+    }
+
+    #[test]
+    fn history_order_is_served_without_a_temporary_sort() {
+        let repository = open_test_repository();
+        let mut statement = repository.conn.prepare("EXPLAIN QUERY PLAN SELECT id FROM clipboard_items WHERE deleted_at IS NULL ORDER BY pinned DESC, COALESCE(sort_rank, updated_at) DESC, updated_at DESC, id ASC LIMIT 51").unwrap();
+        let plan = statement.query_map([], |row| row.get::<_, String>(3)).unwrap().collect::<Result<Vec<_>, _>>().unwrap();
+        assert!(!plan.iter().any(|line| line.contains("TEMP B-TREE")), "{plan:?}");
     }
 
     fn image_draft(content_hash: &str, content_path: &str) -> ClipboardItemDraft {
@@ -1456,7 +1505,7 @@ pub struct SearchFilters {
 }
 
 pub struct ClipboardRepository {
-    conn: Connection,
+    pub(crate) conn: Connection,
     database_path: PathBuf,
 }
 
@@ -1481,6 +1530,8 @@ impl ClipboardRepository {
         conn.execute_batch(INIT_SQL)?;
         migrate_schema(&conn)?;
         conn.execute_batch(INDEX_SQL)?;
+        crate::productivity::metadata::initialize(&conn)?;
+        crate::productivity::search::register(&conn)?;
         Ok(Self {
             conn,
             database_path: path,
@@ -1586,7 +1637,7 @@ impl ClipboardRepository {
                 )?;
                 anyhow::ensure!(changed == 1, "active duplicate image row is missing");
                 transaction.execute(
-                    "DELETE FROM clipboard_items_fts WHERE id = ?1",
+                    "DELETE FROM clipboard_items_fts WHERE rowid = (SELECT rowid FROM clipboard_items WHERE id = ?1)",
                     params![duplicate_id],
                 )?;
             }
@@ -1664,7 +1715,8 @@ impl ClipboardRepository {
 
         let id = Uuid::new_v4().to_string();
         let item_type = format!("{:?}", draft.item_type).to_lowercase();
-        self.conn.execute(
+        let transaction = self.conn.unchecked_transaction()?;
+        transaction.execute(
             "INSERT INTO clipboard_items
             (id, hash, item_type, content, content_path, preview, source_app, favorite, size_bytes, sort_rank, created_at, updated_at, content_hash)
             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?9, ?10, ?11)",
@@ -1682,7 +1734,8 @@ impl ClipboardRepository {
                 draft.content_hash
             ],
         )?;
-        self.rebuild_fts_for_item(&id)?;
+        Self::insert_fts_for_item_on(&transaction, &id)?;
+        transaction.commit()?;
         self.get_item(&id)?
             .ok_or_else(|| anyhow::anyhow!("inserted item missing"))
     }
@@ -1876,9 +1929,13 @@ impl ClipboardRepository {
         limit: i64,
         cursor: Option<SearchCursor>,
     ) -> anyhow::Result<ClipboardSearchPage> {
+        let (query, extra_sql, extra_params) = crate::productivity::search::clauses(&query)?;
         let mut sql = String::from(
             "SELECT id, hash, item_type, content_path, preview, source_app, favorite, pinned, size_bytes, created_at, updated_at,
-                    COALESCE(sort_rank, updated_at) AS effective_rank
+                    COALESCE(sort_rank, updated_at) AS effective_rank,
+                    (SELECT json_group_array(json_object('id',t.id,'name',t.name,'color',t.color,'sensitive',json(CASE t.sensitive WHEN 1 THEN 'true' ELSE 'false' END))) FROM item_tags mt JOIN tags t ON mt.tag_id=t.id WHERE mt.item_id=clipboard_items.id),
+                    COALESCE((SELECT substr(note,1,120) FROM item_metadata WHERE item_id=clipboard_items.id),''),
+                    COALESCE((SELECT sealed IS NOT NULL FROM item_metadata WHERE item_id=clipboard_items.id),0)
              FROM clipboard_items
              WHERE deleted_at IS NULL",
         );
@@ -1886,7 +1943,8 @@ impl ClipboardRepository {
         if filters.favorites_only {
             sql.push_str(" AND favorite = 1");
         }
-        let mut sql_params = Vec::new();
+        sql.push_str(&extra_sql);
+        let mut sql_params = extra_params;
 
         if let Some(item_type) = filters.item_type {
             sql.push_str(" AND item_type = ?");
@@ -1924,8 +1982,9 @@ impl ClipboardRepository {
 
             if char_count < 3 {
                 // Short query: use LIKE for substring matching
-                sql.push_str(" AND (preview LIKE ? OR COALESCE(content, '') LIKE ?)");
+                sql.push_str(" AND (preview LIKE ? OR COALESCE(content, '') LIKE ? OR id IN (SELECT item_id FROM item_metadata WHERE sealed IS NULL AND ocr LIKE ?))");
                 let like_pattern = format!("%{}%", trimmed);
+                sql_params.push(Value::Text(like_pattern.clone()));
                 sql_params.push(Value::Text(like_pattern.clone()));
                 sql_params.push(Value::Text(like_pattern));
             } else {
@@ -1933,10 +1992,14 @@ impl ClipboardRepository {
                 let fts_query = to_fts_query(trimmed);
                 // Only add FTS clause if sanitization produced a valid query
                 if !fts_query.is_empty() {
+                    if self.fts_query_is_dense(&fts_query)? {
+                        sql = sql.replacen("FROM clipboard_items", "FROM clipboard_items INDEXED BY idx_clipboard_items_order", 1);
+                    }
                     sql.push_str(
-                        " AND id IN (SELECT id FROM clipboard_items_fts WHERE clipboard_items_fts MATCH ?)",
+                        " AND (rowid IN (SELECT rowid FROM clipboard_items_fts WHERE clipboard_items_fts MATCH ?) OR id IN (SELECT item_id FROM item_metadata WHERE sealed IS NULL AND ocr LIKE ?))",
                     );
                     sql_params.push(Value::Text(fts_query));
+                    sql_params.push(Value::Text(format!("%{trimmed}%")));
                 }
                 // If sanitization removed everything, fall back to matching all items
             }
@@ -1947,7 +2010,7 @@ impl ClipboardRepository {
         );
         sql_params.push(Value::Integer(limit.saturating_add(1)));
 
-        let mut statement = self.conn.prepare(&sql)?;
+        let mut statement = self.conn.prepare_cached(&sql)?;
         let rows = statement.query_map(params_from_iter(sql_params), |row| {
             Ok((Self::map_summary(row)?, row.get::<_, i64>(11)?))
         })?;
@@ -2037,7 +2100,7 @@ impl ClipboardRepository {
             "UPDATE clipboard_items SET deleted_at = ?1 WHERE id = ?2",
             params![Utc::now().timestamp_micros(), id],
         )?;
-        transaction.execute("DELETE FROM clipboard_items_fts WHERE id = ?1", params![id])?;
+        transaction.execute("DELETE FROM clipboard_items_fts WHERE rowid = (SELECT rowid FROM clipboard_items WHERE id = ?1)", params![id])?;
         transaction.commit()?;
         Ok(())
     }
@@ -2055,7 +2118,7 @@ impl ClipboardRepository {
                 "UPDATE clipboard_items SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
                 params![now, id],
             )?;
-            transaction.execute("DELETE FROM clipboard_items_fts WHERE id = ?1", params![id])?;
+            transaction.execute("DELETE FROM clipboard_items_fts WHERE rowid = (SELECT rowid FROM clipboard_items WHERE id = ?1)", params![id])?;
         }
         transaction.commit()?;
         Ok(())
@@ -2110,7 +2173,8 @@ impl ClipboardRepository {
 
     pub(crate) fn capacity_items(&self) -> anyhow::Result<Vec<ClipboardItem>> {
         let mut statement = self.conn.prepare(
-            "SELECT id, hash, item_type, content, content_path, preview, source_app, favorite, pinned, size_bytes, created_at, updated_at, content_hash
+            // The retention planner only needs metadata; never hydrate history payloads here.
+            "SELECT id, '' AS hash, item_type, NULL AS content, content_path, '' AS preview, NULL AS source_app, favorite, pinned, size_bytes, created_at, updated_at, content_hash
              FROM clipboard_items
              WHERE deleted_at IS NULL",
         )?;
@@ -2134,7 +2198,7 @@ impl ClipboardRepository {
                 params![now, id],
             )?;
             anyhow::ensure!(changed == 1, "capacity prune candidate changed: {id}");
-            transaction.execute("DELETE FROM clipboard_items_fts WHERE id = ?1", params![id])?;
+            transaction.execute("DELETE FROM clipboard_items_fts WHERE rowid = (SELECT rowid FROM clipboard_items WHERE id = ?1)", params![id])?;
         }
         transaction.commit()?;
         Ok(())
@@ -2210,6 +2274,9 @@ impl ClipboardRepository {
         items: &[ClipboardItem],
         mode: RepositoryImportMode,
     ) -> anyhow::Result<RepositoryImportResult> {
+        self.import_items_with_features(items,mode,None)
+    }
+    pub fn import_items_with_features(&self,items:&[ClipboardItem],mode:RepositoryImportMode,features:Option<&crate::productivity::metadata::FeatureBackup>)->anyhow::Result<RepositoryImportResult> {
         let transaction = self.conn.unchecked_transaction()?;
         if mode == RepositoryImportMode::Overwrite {
             let final_paths = items
@@ -2228,6 +2295,7 @@ impl ClipboardRepository {
         }
 
         let mut imported = 0usize;
+        let mut imported_ids = HashSet::new();
         let mut skipped = 0usize;
         for item in items {
             if mode == RepositoryImportMode::Merge {
@@ -2260,11 +2328,13 @@ impl ClipboardRepository {
                 );
             }
             insert_imported_item_on(&transaction, item)?;
+            imported_ids.insert(item.id.clone());
             Self::rebuild_fts_for_item_on(&transaction, &item.id)?;
             imported = imported
                 .checked_add(1)
                 .ok_or_else(|| anyhow::anyhow!("imported item count overflow"))?;
         }
+        if let Some(features)=features {self.restore_feature_rows(features,&imported_ids)?;}
         transaction.commit()?;
         Ok(RepositoryImportResult { imported, skipped })
     }
@@ -2301,11 +2371,24 @@ impl ClipboardRepository {
         Self::rebuild_fts_for_item_on(&self.conn, id)
     }
 
+    fn fts_query_is_dense(&self, query: &str) -> anyhow::Result<bool> {
+        let mut probe = self.conn.prepare_cached("SELECT rowid FROM clipboard_items_fts WHERE clipboard_items_fts MATCH ?1 LIMIT 513")?;
+        let matches = probe.query_map(params![query], |_| Ok(()))?.collect::<Result<Vec<_>, _>>()?.len();
+        if matches <= 512 { return Ok(false); }
+        let hits: i64 = self.conn.query_row("SELECT COUNT(*) FROM clipboard_items_fts WHERE clipboard_items_fts MATCH ?1", params![query], |row| row.get(0))?;
+        let total: i64 = self.conn.query_row("SELECT COUNT(*) FROM clipboard_items WHERE deleted_at IS NULL", [], |row| row.get(0))?;
+        Ok(total > 0 && hits >= total / 4)
+    }
+
     fn rebuild_fts_for_item_on(conn: &Connection, id: &str) -> anyhow::Result<()> {
-        conn.execute("DELETE FROM clipboard_items_fts WHERE id = ?1", params![id])?;
+        conn.execute("DELETE FROM clipboard_items_fts WHERE rowid = (SELECT rowid FROM clipboard_items WHERE id = ?1)", params![id])?;
+        Self::insert_fts_for_item_on(conn, id)
+    }
+
+    fn insert_fts_for_item_on(conn: &Connection, id: &str) -> anyhow::Result<()> {
         conn.execute(
-            "INSERT INTO clipboard_items_fts(id, preview, content)
-             SELECT id, preview, COALESCE(content, '') FROM clipboard_items WHERE id = ?1",
+            "INSERT INTO clipboard_items_fts(rowid, id, preview, content)
+             SELECT rowid, id, preview, COALESCE(content, '') FROM clipboard_items WHERE id = ?1 AND deleted_at IS NULL",
             params![id],
         )?;
         Ok(())
@@ -2314,7 +2397,7 @@ impl ClipboardRepository {
     fn remove_deleted_from_fts(&self) -> anyhow::Result<()> {
         self.conn.execute(
             "DELETE FROM clipboard_items_fts
-             WHERE id IN (SELECT id FROM clipboard_items WHERE deleted_at IS NOT NULL)",
+             WHERE rowid IN (SELECT rowid FROM clipboard_items WHERE deleted_at IS NOT NULL)",
             [],
         )?;
         Ok(())
@@ -2413,6 +2496,9 @@ impl ClipboardRepository {
         };
 
         Ok(ClipboardItemSummary {
+            tags: serde_json::from_str(&row.get::<_,String>(12)?).map_err(|e|rusqlite::Error::FromSqlConversionFailure(12,rusqlite::types::Type::Text,Box::new(e)))?,
+            note_preview: row.get(13)?,
+            encrypted: row.get(14)?,
             id: row.get(0)?,
             hash: row.get(1)?,
             item_type,
@@ -2523,12 +2609,21 @@ fn migrate_schema(conn: &Connection) -> anyhow::Result<()> {
 
         // Rebuild FTS index from existing items
         conn.execute(
-            "INSERT INTO clipboard_items_fts(id, preview, content)
-             SELECT id, preview, content FROM clipboard_items WHERE deleted_at IS NULL",
+            "INSERT INTO clipboard_items_fts(rowid, id, preview, content)
+             SELECT rowid, id, preview, COALESCE(content, '') FROM clipboard_items WHERE deleted_at IS NULL",
             [],
         )?;
 
         crate::diagnostics::info("FTS5 table migration completed");
+    }
+
+    let aligned = conn.query_row("SELECT 1 FROM schema_migrations WHERE name = 'fts-main-rowid-v1' AND state = 'complete'", [], |_| Ok(())).optional()?.is_some();
+    if !aligned {
+        let transaction = conn.unchecked_transaction()?;
+        transaction.execute("DELETE FROM clipboard_items_fts", [])?;
+        transaction.execute("INSERT INTO clipboard_items_fts(rowid, id, preview, content) SELECT rowid, id, preview, COALESCE(content, '') FROM clipboard_items WHERE deleted_at IS NULL", [])?;
+        transaction.execute("INSERT OR REPLACE INTO schema_migrations(name, state, created_at, updated_at) VALUES ('fts-main-rowid-v1', 'complete', ?1, ?1)", params![Utc::now().timestamp_micros()])?;
+        transaction.commit()?;
     }
 
     Ok(())

@@ -21,6 +21,25 @@ export function calculateVirtualWindow({
   };
 }
 
+export function calculateVariableVirtualWindow({cumulativeHeights, scrollTop, viewportHeight, overscan = 3}) {
+  const count = cumulativeHeights.length - 1;
+  if (count <= 0) return {startIndex: 0, endIndex: 0, offsetTop: 0};
+  const bound = (value, upper) => {
+    let low = 0, high = count + 1;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (cumulativeHeights[middle] < value || (upper && cumulativeHeights[middle] === value)) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  const top = Math.max(0, scrollTop);
+  const first = Math.min(count - 1, Math.max(0, bound(top, true) - 1));
+  const startIndex = Math.max(0, first - overscan);
+  const endIndex = Math.min(count, Math.max(first + 1, bound(top + Math.max(0, viewportHeight), false)) + overscan);
+  return {startIndex, endIndex, offsetTop: cumulativeHeights[startIndex]};
+}
+
 export function moveSelection(ids, currentId, direction) {
   if (ids.length === 0) {
     return undefined;

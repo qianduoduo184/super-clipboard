@@ -1,9 +1,10 @@
-import {Clipboard, Pause, Play, Search, Settings} from 'lucide-react';
+import {Clipboard, Pause, Play, Search, Settings, Layers} from 'lucide-react';
 
 export type Workspace = 'clipboard' | 'files';
-export default function WorkspaceHeader({view, recording, status, tone, onViewChange, onRecordingChange, onSettings}: {
+export default function WorkspaceHeader({view, recording, status, tone, onViewChange, onRecordingChange, onSettings, onFeatures}: {
   view: Workspace; recording: boolean; status: string; tone: string;
   onViewChange: (view: Workspace) => void; onRecordingChange: () => void; onSettings: () => void;
+  onFeatures?: () => void;
 }) {
   return <section className="toolbar workspace-header">
     <div className="title-group"><div className="app-mark">{view === 'files' ? <Search size={18} /> : <Clipboard size={18} />}</div><div>
@@ -17,6 +18,7 @@ export default function WorkspaceHeader({view, recording, status, tone, onViewCh
       </nav>
       <button className="icon-button" title={recording ? '暂停记录' : '恢复记录'} aria-label={recording ? '暂停记录' : '恢复记录'} onClick={onRecordingChange}>{recording ? <Pause size={17} /> : <Play size={17} />}</button>
       <button className="icon-button" title="设置" aria-label="打开设置" onClick={onSettings}><Settings size={17} /></button>
+      {onFeatures && <button className="icon-button" title="效率与隐私" aria-label="打开效率与隐私" onClick={onFeatures}><Layers size={17} /></button>}
     </div>
   </section>;
 }

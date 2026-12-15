@@ -42,6 +42,7 @@ export function mapBackendItemToViewItem(item) {
     updatedAt: Math.floor(item.updated_at / 1000),
     size: type === 'files' ? `${item.size_bytes} 个文件` : formatBytes(item.size_bytes),
     source: item.source_app || '未知来源',
+    ...(item.tags !== undefined ? {tags:item.tags,notePreview:item.note_preview??'',encrypted:item.encrypted??false} : {}),
   };
 }
 

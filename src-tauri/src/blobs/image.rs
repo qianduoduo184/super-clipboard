@@ -8,11 +8,34 @@ use anyhow::{anyhow, ensure, Context};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+#[cfg(test)]
+thread_local! { static FULL_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+pub(crate) fn full_decode_count() -> usize { FULL_DECODES.with(std::cell::Cell::get) }
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ImageIdentity {
     pub content_hash: String,
     pub width: u32,
     pub height: u32,
+}
+
+/// Owns the clipboard snapshot and its decoded pixels; expensive work is reused until staging.
+#[derive(Debug)]
+pub struct DecodedDib {
+    dib: Vec<u8>,
+    rgba: RgbaImage,
+    identity: ImageIdentity,
+}
+
+impl DecodedDib {
+    pub fn from_bytes(dib: Vec<u8>) -> anyhow::Result<Self> {
+        let rgba = decode_dib_pixels(&dib)?;
+        let identity = image_identity_from_rgba(&rgba);
+        Ok(Self { dib, rgba, identity })
+    }
+    pub fn identity(&self) -> &ImageIdentity { &self.identity }
+    pub fn dib_len(&self) -> usize { self.dib.len() }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -52,11 +75,17 @@ impl StagedImage {
 }
 
 pub fn image_identity_from_dib(dib: &[u8]) -> anyhow::Result<ImageIdentity> {
+    Ok(image_identity_from_rgba(&decode_dib_pixels(dib)?))
+}
+
+fn decode_dib_pixels(dib: &[u8]) -> anyhow::Result<RgbaImage> {
+    #[cfg(test)]
+    FULL_DECODES.with(|count| count.set(count.get() + 1));
     let bmp = super::bmp_file_from_dib(dib).context("wrap DIB as BMP")?;
     let rgba = ::image::load_from_memory_with_format(&bmp, ::image::ImageFormat::Bmp)
         .context("decode DIB pixels")?
         .into_rgba8();
-    Ok(image_identity_from_rgba(&rgba))
+    Ok(rgba)
 }
 
 pub fn canonical_bmp_path(blob_dir: &Path, content_hash: &str) -> anyhow::Result<PathBuf> {
@@ -70,18 +99,25 @@ pub fn canonical_thumbnail_path(blob_dir: &Path, content_hash: &str) -> anyhow::
 pub fn stage_dib(stage_root: &Path, dib: Vec<u8>) -> anyhow::Result<StagedImage> {
     fs::create_dir_all(stage_root)
         .with_context(|| format!("create stage root {}", stage_root.display()))?;
+    stage_decoded_dib(stage_root, DecodedDib::from_bytes(dib)?)
+}
+
+pub fn stage_decoded_dib(stage_root: &Path, decoded: DecodedDib) -> anyhow::Result<StagedImage> {
+    fs::create_dir_all(stage_root)
+        .with_context(|| format!("create stage root {}", stage_root.display()))?;
     let stage_id = Uuid::new_v4().to_string();
     let stage_dir = stage_root.join(&stage_id);
     fs::create_dir(&stage_dir)
         .with_context(|| format!("create image stage {}", stage_dir.display()))?;
 
-    match stage_dib_in(&stage_dir, &stage_id, dib) {
+    match stage_dib_in(&stage_dir, &stage_id, decoded) {
         Ok(staged) => Ok(staged),
         Err(stage_error) => Err(clean_stage_after_error(&stage_dir, stage_error)),
     }
 }
 
-fn stage_dib_in(stage_dir: &Path, stage_id: &str, dib: Vec<u8>) -> anyhow::Result<StagedImage> {
+fn stage_dib_in(stage_dir: &Path, stage_id: &str, decoded: DecodedDib) -> anyhow::Result<StagedImage> {
+    let DecodedDib { dib, rgba, identity } = decoded;
     let raw_bmp_path = stage_dir.join(format!("{stage_id}.bmp"));
     let header = bmp_header(&dib)?;
     let mut bmp_file = File::create(&raw_bmp_path)
@@ -94,9 +130,6 @@ fn stage_dib_in(stage_dir: &Path, stage_id: &str, dib: Vec<u8>) -> anyhow::Resul
     drop(bmp_file);
     drop(dib);
 
-    let rgba = decode_rgba(&raw_bmp_path)
-        .with_context(|| format!("decode staged BMP {}", raw_bmp_path.display()))?;
-    let identity = image_identity_from_rgba(&rgba);
     let bmp_path = canonical_bmp_path(stage_dir, &identity.content_hash)?;
     fs::rename(&raw_bmp_path, &bmp_path).with_context(|| {
         format!(
@@ -208,6 +241,10 @@ fn image_identity_from_rgba(rgba: &RgbaImage) -> ImageIdentity {
 }
 
 fn decode_rgba(path: &Path) -> anyhow::Result<RgbaImage> {
+    #[cfg(test)]
+    if path.extension().is_some_and(|ext| ext == "bmp") {
+        FULL_DECODES.with(|count| count.set(count.get() + 1));
+    }
     Ok(::image::ImageReader::open(path)?
         .with_guessed_format()?
         .decode()?

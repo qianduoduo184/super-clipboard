@@ -88,7 +88,7 @@ mod tests {
                 assert_eq!(dib, vec![1, 2, 3, 4]);
                 assert_eq!(source_app.as_deref(), Some("SnippingTool.exe"));
             }
-            ClipboardCapture::Draft(_) => panic!("image must not be persisted by the adapter"),
+            _ => panic!("image must not be persisted by the adapter"),
         }
     }
 }
@@ -96,8 +96,13 @@ mod tests {
 #[derive(Debug)]
 pub enum ClipboardCapture {
     Draft(ClipboardItemDraft),
+    #[cfg(test)]
     ImageDib {
         dib: Vec<u8>,
+        source_app: Option<String>,
+    },
+    ImageDecoded {
+        image: crate::blobs::image::DecodedDib,
         source_app: Option<String>,
     },
 }
