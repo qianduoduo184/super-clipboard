@@ -47,3 +47,4 @@ export function applyThemeMode(themeMode: string): 'light' | 'dark';
 export function formatShortcutFromEvent(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey'>): string;
 
 export function validateShortcut(shortcut: string): boolean;
+export function displayShortcut(shortcut: string): string;

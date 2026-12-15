@@ -2,7 +2,7 @@
 
 super-clipboard 是一个 Windows 优先、高性能、独立运行的剪贴板管理应用。通过「点击即粘贴」的交互模式，实现快速访问剪贴板历史并自动粘贴到当前应用。
 
-**当前仓库版本：v1.1.14**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
+**当前仓库版本：v1.1.15**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
 
 [![Release](https://img.shields.io/github/v/release/qianduoduo184/super-clipboard)](https://github.com/qianduoduo184/super-clipboard/releases)
 [![CI](https://github.com/qianduoduo184/super-clipboard/actions/workflows/ci.yml/badge.svg)](https://github.com/qianduoduo184/super-clipboard/actions)
@@ -40,6 +40,7 @@ super-clipboard 是一个 Windows 优先、高性能、独立运行的剪贴板�
 ### 🎨 系统集成
 - 托盘常驻，最小化到后台
 - 剪贴板 `Ctrl+Shift+V`、文件搜索 `Ctrl+Shift+F` 全局快捷键唤醒，均可在「设置 → 快捷键」中自定义
+- 支持 `Alt+Space` 和 Ctrl 双击；录入 `Alt+Space` 时拦截 Windows 系统菜单，Ctrl 双击需在 400 毫秒内完成两次短按（每次不超过 250 毫秒）。长按、自动重复及 Ctrl+C 等组合不触发双击；两个面板不能使用相同快捷键。若 `Alt+Space` 已被其他程序占用，保存会提示冲突并保留原快捷键。
 - 开机自启动配置
 - 主题切换（亮色/暗色/跟随系统）；选择「跟随系统」时随 Windows 当前主题及后续切换自动更新
 - 在「设置 → 诊断与关于」统一查看版本、手动检查更新及启用自动检查；启用后每日首次启动检查 GitHub Release（配置备用镜像地址）
@@ -320,7 +321,7 @@ chore: 构建/工具链相关
 
 ## 版本历史
 
-### v1.1.14（当前仓库版本）
+### v1.1.15（当前仓库版本）
 
 以下是当前版本的能力概览，包含已有能力和本次新增功能：
 
@@ -334,6 +335,7 @@ chore: 构建/工具链相关
 - 版本信息、自动检查更新和手动检查更新统一放在「设置 → 诊断与关于」
 - 文件搜索增加独立全局快捷键，两个工作区统一页头、搜索框和内容起点；设置备注改为悬停与键盘提示
 - 常规设置提供 Everything 程序路径配置，支持手动输入、选择程序和恢复自动检测
+- 快捷键支持 Alt+Space 和 Ctrl 双击；修复 Alt+Space 录入时的 Windows 系统菜单拦截，以及文件搜索快捷键按 Enter 保存时目标错误
 
 ### v1.0.7 (2026-06-25)
 - 🔒 修复 4 个关键安全漏洞

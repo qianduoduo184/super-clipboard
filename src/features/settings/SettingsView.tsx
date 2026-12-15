@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { ArrowLeft, Database, Download, Eye, FileText, Filter, FolderOpen, HardDrive, Keyboard, Monitor, Moon, Power, Shield, Sun, Trash2, Upload } from 'lucide-react';
 import {
   checkForUpdates,
@@ -8,6 +10,7 @@ import {
   installUpdate,
   setGlobalShortcut,
   setFileSearchShortcut,
+  setShortcutCapture,
   getFileSearchStatus,
   selectEverythingExecutable,
   updateFileSearchSettings,
@@ -25,6 +28,7 @@ import {
   applyThemeMode,
   createDefaultSettings,
   formatShortcutFromEvent,
+  displayShortcut,
   mergeSettings,
   getErrorMessage,
   settingsStatusTone,
@@ -37,6 +41,7 @@ import { getCurrentVersion } from '../../lib/version';
 import { getBackupFormat } from '../../lib/backup-model';
 import SettingsTip from '../../components/SettingsTip';
 import {defaultFileSearchSettings} from '../../lib/file-search-model';
+import {createShortcutRecorder} from '../../lib/shortcut-recorder';
 
 function SettingsLabel({label, tip}: {label: string; tip: string}) {
   return <strong className="setting-label">{label}<SettingsTip label={label} text={tip} /></strong>;
@@ -67,6 +72,8 @@ export default function SettingsView({
   const [capturingShortcut, setCapturingShortcut] = useState<'clipboard' | 'files' | null>(null);
   const [shortcutDraft, setShortcutDraft] = useState('');
   const [shortcutError, setShortcutError] = useState('');
+  const [captureReady, setCaptureReady] = useState(false);
+  const shortcutRecorder = useRef(createShortcutRecorder());
   const [pendingDataDir, setPendingDataDir] = useState<string | null>(null);
   const [pendingLogDir, setPendingLogDir] = useState<string | null>(null);
   const [pendingBackup, setPendingBackup] = useState<{ path: string; info: BackupInfo } | null>(null);
@@ -79,6 +86,39 @@ export default function SettingsView({
   const [detectedEverythingPath, setDetectedEverythingPath] = useState<string | null>(null);
   const [choosingEverything, setChoosingEverything] = useState(false);
   const choosingEverythingRef = useRef(false);
+
+  useEffect(() => {
+    shortcutRecorder.current.reset();
+    setCaptureReady(false);
+    if (!capturingShortcut) return;
+    if (!isTauri()) { setCaptureReady(true); return; }
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const stop = await listen<{target: 'clipboard' | 'files'; shortcut: string}>('shortcut-captured', ({payload}) => {
+          if (disposed || savingRef.current || payload.target !== capturingShortcut) return;
+          setShortcutDraft(payload.shortcut);
+          setShortcutError('');
+        });
+        if (disposed) { stop(); return; }
+        unlisten = stop;
+        await setShortcutCapture(capturingShortcut);
+        if (!disposed) setCaptureReady(true);
+      } catch (error) {
+        if (!disposed) {
+          setShortcutError(getErrorMessage(error, '快捷键录入未就绪，请重试'));
+          setCapturingShortcut(null);
+          setStatus('快捷键录入失败，请重试');
+        }
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlisten?.();
+      void setShortcutCapture(null).catch(() => {});
+    };
+  }, [capturingShortcut]);
 
   useEffect(() => {
     getCurrentVersion().then(setAppVersion).catch(() => setAppVersion('未知版本'));
@@ -194,7 +234,7 @@ export default function SettingsView({
 
   async function saveShortcut(shortcut: string, target = capturingShortcut ?? 'clipboard') {
     if (!validateShortcut(shortcut)) {
-      setShortcutError('快捷键必须包含修饰键和主键');
+      setShortcutError('请按修饰键和主键的组合，或双击 Ctrl');
       return;
     }
 
@@ -224,6 +264,14 @@ export default function SettingsView({
     if (capturingShortcut !== target || savingRef.current) return;
     event.preventDefault();
     event.stopPropagation();
+    if (!captureReady) return;
+
+    const gesture = shortcutRecorder.current.record(event.nativeEvent, event.type as 'keydown' | 'keyup');
+    if (event.type === 'keyup') {
+      if (gesture) { setShortcutDraft(gesture); setShortcutError(''); }
+      return;
+    }
+    if (event.repeat) return;
 
     if (event.key === 'Escape') {
       setCapturingShortcut(null);
@@ -234,14 +282,20 @@ export default function SettingsView({
 
     if (event.key === 'Enter') {
       if (shortcutDraft) {
-        void saveShortcut(shortcutDraft);
+        void saveShortcut(shortcutDraft, target);
       }
       return;
     }
 
     const nextShortcut = formatShortcutFromEvent(event.nativeEvent);
     setShortcutDraft(nextShortcut);
-    setShortcutError(nextShortcut && !validateShortcut(nextShortcut) ? '继续按下一个主键' : '');
+    setShortcutError(nextShortcut && !validateShortcut(nextShortcut) ? '继续按下主键，或松开后再次按下 Ctrl' : '');
+  }
+
+  function cancelShortcutCapture() {
+    setCapturingShortcut(null);
+    setShortcutDraft('');
+    setShortcutError('');
   }
 
   async function handleClearHistory() {
@@ -653,17 +707,20 @@ export default function SettingsView({
 <div className="setting-row shortcut-setting">
           <span className="setting-icon"><Keyboard size={18} /></span>
           <span>
-            <SettingsLabel label="全局快捷键" tip={capturingShortcut === 'clipboard' ? '按组合键，Enter 保存，Esc 取消' : '打开剪贴板历史面板；按组合键，Enter 保存，Esc 取消'} />
+            <SettingsLabel label="全局快捷键" tip="打开剪贴板历史面板；支持 Alt+Space 或 Ctrl 双击。两次短按 Ctrl 需在 400 毫秒内完成；Enter 保存，Esc 取消" />
             {shortcutError && capturingShortcut === 'clipboard' && <small className="setting-validation-error" role="alert">{shortcutError}</small>}
           </span>
           <div
             className={capturingShortcut === 'clipboard' ? 'shortcut-capture capturing' : 'shortcut-capture'}
             tabIndex={0}
+            data-ready={captureReady}
             onKeyDown={event => handleShortcutCapture(event, 'clipboard')}
+            onKeyUp={event => handleShortcutCapture(event, 'clipboard')}
+            onBlur={event => {if (capturingShortcut === 'clipboard' && !event.currentTarget.contains(event.relatedTarget)) cancelShortcutCapture();}}
           >
-            <span>{capturingShortcut === 'clipboard' ? shortcutDraft || settings.global_shortcut : settings.global_shortcut}</span>
+            <span>{capturingShortcut === 'clipboard' && !captureReady ? '准备录入…' : displayShortcut(capturingShortcut === 'clipboard' ? shortcutDraft || settings.global_shortcut : settings.global_shortcut)}</span>
             {capturingShortcut === 'clipboard' ? (
-              <button onClick={() => void saveShortcut(shortcutDraft)} disabled={!validateShortcut(shortcutDraft)}>
+              <button onClick={() => void saveShortcut(shortcutDraft)} disabled={!captureReady || !validateShortcut(shortcutDraft)}>
                 保存
               </button>
             ) : (
@@ -683,12 +740,12 @@ export default function SettingsView({
 <div className="setting-row shortcut-setting">
           <span className="setting-icon"><Keyboard size={18} /></span>
           <span>
-            <SettingsLabel label="文件搜索快捷键" tip={capturingShortcut === 'files' ? '按组合键，Enter 保存，Esc 取消' : '在任意应用中打开文件搜索；快捷键需与剪贴板不同'} />
+            <SettingsLabel label="文件搜索快捷键" tip="在任意应用中打开文件搜索；支持 Alt+Space 或 Ctrl 双击，需与剪贴板不同。两次短按 Ctrl 需在 400 毫秒内完成；Enter 保存，Esc 取消" />
             {shortcutError && capturingShortcut === 'files' && <small className="setting-validation-error" role="alert">{shortcutError}</small>}
           </span>
-          <div className={capturingShortcut === 'files' ? 'shortcut-capture capturing' : 'shortcut-capture'} tabIndex={0} onKeyDown={event => handleShortcutCapture(event, 'files')}>
-            <span>{capturingShortcut === 'files' ? shortcutDraft || settings.file_search_shortcut : settings.file_search_shortcut}</span>
-            {capturingShortcut === 'files' ? <button aria-label="保存文件搜索快捷键" disabled={!validateShortcut(shortcutDraft)} onClick={() => void saveShortcut(shortcutDraft, 'files')}>保存</button> : <button aria-label="修改文件搜索快捷键" onClick={event => {setCapturingShortcut('files'); setShortcutDraft(''); setShortcutError(''); event.currentTarget.parentElement?.focus();}}>修改</button>}
+          <div className={capturingShortcut === 'files' ? 'shortcut-capture capturing' : 'shortcut-capture'} tabIndex={0} data-ready={captureReady} onKeyDown={event => handleShortcutCapture(event, 'files')} onKeyUp={event => handleShortcutCapture(event, 'files')} onBlur={event => {if (capturingShortcut === 'files' && !event.currentTarget.contains(event.relatedTarget)) cancelShortcutCapture();}}>
+            <span>{capturingShortcut === 'files' && !captureReady ? '准备录入…' : displayShortcut(capturingShortcut === 'files' ? shortcutDraft || settings.file_search_shortcut : settings.file_search_shortcut)}</span>
+            {capturingShortcut === 'files' ? <button aria-label="保存文件搜索快捷键" disabled={!captureReady || !validateShortcut(shortcutDraft)} onClick={() => void saveShortcut(shortcutDraft, 'files')}>保存</button> : <button aria-label="修改文件搜索快捷键" onClick={event => {setCapturingShortcut('files'); setShortcutDraft(''); setShortcutError(''); event.currentTarget.parentElement?.focus();}}>修改</button>}
           </div>
         </div>
 <div className="setting-row shortcut-help">

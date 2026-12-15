@@ -189,6 +189,14 @@ test('validateShortcut requires a modifier and a main key', () => {
   assert.equal(validateShortcut('V'), false);
 });
 
+test('shortcut settings accept Alt+Space and a double Ctrl gesture', () => {
+  assert.equal(formatShortcutFromEvent({key: ' ', altKey: true}), 'Alt+Space');
+  assert.equal(validateShortcut('Alt+Space'), true);
+  assert.equal(validateShortcut('Ctrl+Ctrl'), true);
+  assert.equal(validateShortcut('Ctrl+Ctrl+V'), false);
+  assert.equal(validateShortcut('Ctrl++V'), false);
+});
+
 test('updateSettingValue supports theme switching', () => {
   const settings = createDefaultSettings();
   const next = updateSettingValue(settings, 'theme_mode', 'dark');

@@ -109,6 +109,11 @@ fn main() {
             });
         })
         .setup(|app| {
+            #[cfg(target_os = "windows")]
+            match system::shortcuts::NativeShortcuts::start(app.handle().clone()) {
+                Ok(shortcuts) => { app.manage(shortcuts); }
+                Err(error) => diagnostics::error(format!("setup: native shortcut listener failed: {error}")),
+            }
             app.manage(file_search::FileSearchState::new(app.path().resource_dir()?));
             let app_data = app.path().app_data_dir()?;
             let fallback_log_path = app_data.join("logs").join("super-clipboard.log");
@@ -285,6 +290,7 @@ fn main() {
             commands::get_clipboard_status,
             commands::update_settings,
             commands::set_global_shortcut,
+            commands::set_shortcut_capture,
             commands::set_file_search_shortcut,
             commands::clear_history,
             commands::get_diagnostics,

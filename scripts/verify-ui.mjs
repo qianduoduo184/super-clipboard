@@ -75,6 +75,7 @@ try {
         convertFileSrc(path, protocol) {return `${location.origin}/__ui_media/${protocol === 'file-preview' && path === 'pdf' ? 'pdf' : 'image'}`;},
         async invoke(command, args = {}) {
           state.calls.push({command, args});
+          if (command === 'set_shortcut_capture') { state.captureTarget = args.target; return; }
           if (command === 'get_settings') return structuredClone(state.settings);
           if (command === 'update_settings') {
             await new Promise(done => setTimeout(done, state.delaySave));
@@ -397,6 +398,7 @@ try {
     await page.screenshot({path: resolve(output, `${profile.name}-settings-about.png`)});
     await page.getByRole('button', {name: '快捷键', exact: true}).click();
     await page.getByRole('button', {name: '修改文件搜索快捷键', exact: true}).click();
+    await page.locator('.shortcut-capture.capturing[data-ready="true"]').waitFor();
     await page.keyboard.press('Control+Shift+V');
     await page.getByRole('button', {name: '保存文件搜索快捷键', exact: true}).click();
     await page.locator('.settings-status.error').waitFor();
@@ -407,10 +409,49 @@ try {
     await page.getByRole('button', {name: '保存文件搜索快捷键', exact: true}).click();
     await page.locator('.settings-status.success').waitFor();
     assert.equal(await page.evaluate(() => window.__uiFixture.settings.file_search_shortcut), 'Ctrl+Alt+F');
+    await page.getByRole('button', {name: '修改文件搜索快捷键', exact: true}).click();
+    await page.locator('.shortcut-capture.capturing[data-ready="true"]').waitFor();
+    await page.keyboard.press('Alt+Space');
+    await page.keyboard.press('Enter');
+    await page.locator('.shortcut-capture.capturing').waitFor({state: 'detached'});
+    assert.equal(await page.evaluate(() => window.__uiFixture.settings.file_search_shortcut), 'Alt+Space');
+    assert.equal(await page.evaluate(() => window.__uiFixture.settings.global_shortcut), 'Ctrl+Shift+V', 'Enter saved to the wrong workspace');
+    await page.getByRole('button', {name: '修改文件搜索快捷键', exact: true}).click();
+    await page.locator('.shortcut-capture.capturing[data-ready="true"]').waitFor();
+    await page.keyboard.press('Control');
+    await page.keyboard.press('Control');
+    await page.locator('.shortcut-capture.capturing').getByText('Ctrl 双击', {exact: true}).waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.shortcut-capture.capturing').waitFor({state: 'detached'});
+    assert.equal(await page.evaluate(() => window.__uiFixture.settings.file_search_shortcut), 'Ctrl+Ctrl');
+    assert.equal(await page.evaluate(() => window.__uiFixture.settings.global_shortcut), 'Ctrl+Shift+V');
+    await page.waitForFunction(() => window.__uiFixture.captureTarget === null);
+    // The native hook can deliver Alt+Space without a DOM keydown (Windows menu interception).
+    await page.getByRole('button', {name: '修改', exact: true}).click();
+    await page.locator('.shortcut-capture.capturing[data-ready="true"]').waitFor();
+    await page.evaluate(() => {
+      const listener = window.__uiFixture.listeners['shortcut-captured'];
+      window[`_${listener.handler}`]({event: 'shortcut-captured', id: listener.id, payload: {target: 'clipboard', shortcut: 'Alt+Space'}});
+    });
+    await page.locator('.shortcut-capture.capturing').getByText('Alt+Space', {exact: true}).waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.shortcut-capture.capturing').waitFor({state: 'detached'});
+    assert.equal(await page.evaluate(() => window.__uiFixture.settings.global_shortcut), 'Alt+Space');
+    await page.getByRole('button', {name: '修改', exact: true}).click();
+    await page.locator('.shortcut-capture.capturing[data-ready="true"]').waitFor();
+    await page.keyboard.press('Control'); await page.keyboard.press('Control');
+    await page.keyboard.press('Enter');
+    await page.locator('.settings-status.error').waitFor();
+    assert.equal(await page.evaluate(() => window.__uiFixture.settings.global_shortcut), 'Alt+Space', 'conflict discarded the old shortcut');
+    await page.locator('.shortcut-capture.capturing').focus();
+    await page.keyboard.press('Escape');
+    await page.locator('.shortcut-capture.capturing').waitFor({state: 'detached'});
+    await page.waitForFunction(() => window.__uiFixture.captureTarget === null);
     await page.screenshot({path: resolve(output, `${profile.name}-settings-shortcuts.png`)});
     await page.getByRole('button', {name: '修改', exact: true}).click();
     await page.locator('.shortcut-capture.capturing').waitFor();
     await page.getByRole('button', {name: '常规', exact: true}).click();
+    await page.waitForFunction(() => window.__uiFixture.captureTarget === null);
     await page.keyboard.press('Escape');
     await page.getByRole('button', {name: '剪贴板', exact: true}).waitFor();
     await page.getByRole('button', {name: '打开设置', exact: true}).click();

@@ -752,6 +752,16 @@ pub fn set_global_shortcut(
 }
 
 #[tauri::command]
+pub fn set_shortcut_capture(app: AppHandle, target: Option<crate::system::shortcuts::ShortcutTarget>) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    return app.try_state::<crate::system::shortcuts::NativeShortcuts>()
+        .ok_or_else(|| "原生快捷键监听不可用".to_string())?
+        .set_capture(target, &app).map_err(|error| error.to_string());
+    #[cfg(not(target_os = "windows"))]
+    Ok(())
+}
+
+#[tauri::command]
 pub fn set_file_search_shortcut(app: AppHandle, state: State<'_, AppState>, shortcut: String) -> Result<AppSettings, String> {
     set_workspace_shortcut(&app, &state, shortcut, crate::system::shortcuts::ShortcutTarget::Files)
 }

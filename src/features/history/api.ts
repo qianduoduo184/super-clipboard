@@ -166,6 +166,10 @@ export async function setFileSearchShortcut(shortcut: string) {
   return invoke<AppSettings>('set_file_search_shortcut', { shortcut });
 }
 
+export async function setShortcutCapture(target: 'clipboard' | 'files' | null) {
+  return invoke<void>('set_shortcut_capture', { target });
+}
+
 export async function clearHistory() {
   return invoke<void>('clear_history');
 }

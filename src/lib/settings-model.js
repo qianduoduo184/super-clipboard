@@ -64,10 +64,16 @@ export function formatShortcutFromEvent(event) {
 }
 
 export function validateShortcut(shortcut) {
-  const parts = shortcut.split('+').map((part) => part.trim()).filter(Boolean);
-  const hasModifier = parts.some((part) => ['Ctrl', 'Alt', 'Shift', 'Meta'].includes(part));
-  const hasKey = parts.some((part) => !['Ctrl', 'Alt', 'Shift', 'Meta'].includes(part));
-  return hasModifier && hasKey;
+  if (shortcut === 'Ctrl+Ctrl') return true;
+  const parts = shortcut.split('+').map((part) => part.trim());
+  const modifiers = ['Ctrl', 'Alt', 'Shift', 'Meta'];
+  const keys = parts.filter((part) => !modifiers.includes(part));
+  return parts.every(Boolean) && new Set(parts).size === parts.length
+    && parts.some((part) => modifiers.includes(part)) && keys.length === 1;
+}
+
+export function displayShortcut(shortcut) {
+  return shortcut === 'Ctrl+Ctrl' ? 'Ctrl 双击' : shortcut;
 }
 
 function normalizeShortcutKey(key) {
