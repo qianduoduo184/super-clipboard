@@ -449,7 +449,7 @@ kbd {
 
 .history-item {
   display: grid;
-  grid-template-columns: 20px 24px 30px minmax(0, 1fr) auto;
+  grid-template-columns: 20px 24px 56px minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
   width: 100%;
@@ -490,41 +490,14 @@ kbd {
 }
 
 .history-item.image-row {
-  grid-template-columns: 20px 24px 104px minmax(0, 1fr) auto;
-  align-items: flex-start;
-  padding: 12px;
-  min-height: 136px;
+  padding: 8px 12px;
+  min-height: 80px;
 }
 
 .history-item.image-row .type-icon {
-  width: 104px;
-  height: 104px;
+  width: 56px;
+  height: 56px;
   border-radius: 9px;
-  flex-shrink: 0;
-}
-
-.history-item.image-row .item-main {
-  align-self: stretch;
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  align-items: flex-start;
-  min-height: 104px;
-  padding-top: 0;
-  text-align: left;
-}
-
-.history-item.image-row .item-preview {
-  flex: 0 0 auto;
-  padding-bottom: 8px;
-  text-align: left;
-}
-
-.history-item.image-row .item-meta {
-  margin-top: 0;
-  flex: 0 0 auto;
-  align-self: flex-start;
-  text-align: left;
 }
 
 .history-item:hover {
@@ -550,6 +523,7 @@ kbd {
 }
 
 .type-icon {
+  justify-self: center;
   width: 28px;
   height: 28px;
   border-radius: 7px;

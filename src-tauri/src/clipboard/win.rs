@@ -148,45 +148,81 @@ pub fn read_current_clipboard(event_sequence: u32) -> Result<Option<Vec<Clipboar
         }
     }
 
-    // Prefer HTML only after files/images; keep a Unicode fallback for all targets.
-    let html = {
-        let _guard = ClipboardGuard::open()?;
-        if unsafe { GetClipboardSequenceNumber() } != event_sequence {return Ok(None);}
-        let format=unsafe {RegisterClipboardFormatW(wide_null("HTML Format").as_ptr())};
-        unsafe {read_global_bytes(format)}.ok().flatten().and_then(|bytes|parse_cf_html(&bytes).ok())
-    };
-    if let Some(html)=html {
-        let preview=crate::commands::html_to_plain_text(&html);
-        return Ok(Some(vec![ClipboardCapture::Draft(ClipboardItemDraft{item_type:ClipboardItemType::Html,size_bytes:html.len() as i64,preview,content:Some(html),content_path:None,content_hash:None,source_app})]));
-    }
-    // Try reading text
-    let text = {
+    // Read text formats from the same clipboard snapshot, after files and images.
+    let (html, text) = {
         let _guard = ClipboardGuard::open()?;
         if unsafe { GetClipboardSequenceNumber() } != event_sequence { return Ok(None); }
-        read_unicode_text()
+        let format = unsafe { RegisterClipboardFormatW(wide_null("HTML Format").as_ptr()) };
+        let html = unsafe { read_global_bytes(format) }.ok().flatten()
+            .and_then(|bytes| parse_cf_html(&bytes).ok());
+        let text = match read_unicode_text() {
+            Ok(text) => text,
+            Err(error) => {
+                crate::diagnostics::warn(format!("clipboard: text read failed: {error}"));
+                None
+            }
+        };
+        (html, text)
     };
-    match text {
-        Ok(Some(text)) if !text.trim().is_empty() => {
-            // Compress all whitespace (newlines, tabs, multiple spaces) into single spaces for preview
-            // The original multi-line content is preserved in 'content' field
-            let preview = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            return Ok(Some(vec![ClipboardCapture::Draft(ClipboardItemDraft {
-                item_type: ClipboardItemType::Text,
-                size_bytes: text.len() as i64,
-                preview,
-                content: Some(text),
-                content_path: None,
-                content_hash: None,
-                source_app,
-            })]));
+    Ok(Some(capture_text_formats(html, text, source_app)
+        .map(|draft| vec![ClipboardCapture::Draft(draft)]).unwrap_or_default()))
+}
+
+fn capture_text_formats(
+    html: Option<String>,
+    text: Option<String>,
+    source_app: Option<String>,
+) -> Option<ClipboardItemDraft> {
+    let text = text.filter(|text| !text.trim().is_empty());
+    if let Some(html) = html.filter(|html| text.is_none() || has_rich_html(html)) {
+        return Some(ClipboardItemDraft {
+            item_type: ClipboardItemType::Html,
+            size_bytes: html.len() as i64,
+            preview: crate::commands::html_to_plain_text(&html),
+            content: Some(html), content_path: None, content_hash: None, source_app,
+        });
+    }
+    let text = text?;
+    Some(ClipboardItemDraft {
+        item_type: ClipboardItemType::Text,
+        size_bytes: text.len() as i64,
+        preview: text.split_whitespace().collect::<Vec<_>>().join(" "),
+        content: Some(text), content_path: None, content_hash: None, source_app,
+    })
+}
+
+// Web views and code editors attach HTML even for an ordinary text selection.
+// Keep semantic rich content; generic wrappers and syntax colors use the exact
+// Unicode alternative, including its original spaces and line endings.
+fn has_rich_html(html: &str) -> bool {
+    static TAGS: OnceLock<regex::Regex> = OnceLock::new();
+    static RICH_STYLE: OnceLock<regex::Regex> = OnceLock::new();
+    let tags = TAGS.get_or_init(|| regex::Regex::new(
+        r#"(?is)<\s*(/?)\s*([a-z][a-z0-9:-]*)\b(?:[^>"']|"[^"]*"|'[^']*')*>"#,
+    ).expect("valid HTML tag pattern"));
+    let rich_style = RICH_STYLE.get_or_init(|| regex::Regex::new(
+        r#"(?i)\b(?:font-weight\s*:\s*(?:bold(?:er)?|[6-9]00)\b|font-style\s*:\s*(?:italic|oblique)\b|text-decoration(?:-line)?\s*:[^;"']*(?:underline|line-through))"#,
+    ).expect("valid rich style pattern"));
+    let mut code_depth = 0usize;
+    for tag in tags.captures_iter(html) {
+        let name = tag[2].to_ascii_lowercase();
+        let closing = &tag[1] == "/";
+        if matches!(name.as_str(), "pre" | "code") {
+            code_depth = if closing { code_depth.saturating_sub(1) } else { code_depth + 1 };
         }
-        Ok(_) => {}
-        Err(error) => {
-            crate::diagnostics::warn(format!("clipboard: text read failed: {error}"));
+        if closing { continue; }
+        if matches!(name.as_str(),
+            "a" | "b" | "strong" | "i" | "em" | "u" | "s" | "strike" | "del" | "ins"
+            | "sub" | "sup" | "mark" | "img" | "picture" | "svg" | "video" | "audio"
+            | "canvas" | "table" | "thead" | "tbody" | "tfoot" | "tr" | "td" | "th"
+            | "caption" | "ul" | "ol" | "li" | "dl" | "dt" | "dd" | "blockquote"
+            | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr")
+            || (code_depth == 0 && rich_style.is_match(&tag[0]))
+        {
+            return true;
         }
     }
-
-    Ok(Some(Vec::new()))
+    false
 }
 
 pub fn write_text_to_clipboard(text: &str) -> Result<()> {
@@ -379,6 +415,52 @@ pub(crate) fn parse_cf_html(bytes:&[u8])->Result<String> {
 }
 #[cfg(test)] mod html_capture_tests {
     use super::*;
+    #[test]
+    fn generated_code_styles_do_not_turn_a_copied_word_into_html() {
+        let html = r#"<pre class="shiki KCode" style="box-sizing:border-box;font-family:monospace;overflow:auto;background-color:transparent"><code><span style="color:var(--text-base);font-weight:bold">totals</span></code></pre>"#;
+        let fragment = parse_cf_html(&build_cf_html(html)).unwrap();
+        let draft = capture_text_formats(Some(fragment), Some("totals".into()), Some("Kingdee Lingee.exe".into())).unwrap();
+        assert_eq!(draft.item_type, ClipboardItemType::Text);
+        assert_eq!(draft.content.as_deref(), Some("totals"));
+        assert_eq!(draft.preview, "totals");
+        assert_eq!(draft.size_bytes, 6);
+        assert_eq!(draft.source_app.as_deref(), Some("Kingdee Lingee.exe"));
+    }
+
+    #[test]
+    fn plain_web_wrappers_preserve_the_exact_unicode_text() {
+        let text = "  剪贴板 & totals\r\n\t第二行 <literal>  ";
+        let html = "<div><p>剪贴板 &amp; totals</p><p>第二行 &lt;literal&gt;</p></div>";
+        let draft = capture_text_formats(Some(html.into()), Some(text.into()), None).unwrap();
+        assert_eq!(draft.item_type, ClipboardItemType::Text);
+        assert_eq!(draft.content.as_deref(), Some(text));
+        assert_eq!(draft.preview, "剪贴板 & totals 第二行 <literal>");
+        assert_eq!(draft.size_bytes, text.len() as i64);
+    }
+
+    #[test]
+    fn meaningful_rich_content_keeps_html_with_a_unicode_alternative() {
+        for html in ["<pre><code>plain code</code></pre><span style=\"font-weight:700\">bold outside code</span>", "<span style=\"font-weight:700\">bold</span>", "<b>bold</b>", "<a href=\"https://example.test\">link</a>", "<table><tr><td>cell</td></tr></table>", "<img src=\"image.png\" alt=\"picture\">"] {
+            let draft = capture_text_formats(Some(html.into()), Some("plain alternative".into()), None).unwrap();
+            assert_eq!(draft.item_type, ClipboardItemType::Html, "{html}");
+            assert_eq!(draft.content.as_deref(), Some(html));
+        }
+    }
+
+    #[test]
+    fn html_only_content_is_retained_and_unicode_without_html_is_literal_text() {
+        let html = "<span>HTML-only content</span>";
+        let draft = capture_text_formats(Some(html.into()), None, None).unwrap();
+        assert_eq!(draft.item_type, ClipboardItemType::Html);
+        assert_eq!(draft.content.as_deref(), Some(html));
+        let text = "<b>this is typed text</b>";
+        let draft = capture_text_formats(None, Some(text.into()), None).unwrap();
+        assert_eq!(draft.item_type, ClipboardItemType::Text);
+        assert_eq!(draft.content.as_deref(), Some(text));
+        assert!(capture_text_formats(None, Some(" \r\n\t".into()), None).is_none());
+        assert!(capture_text_formats(None, None, None).is_none());
+    }
+
     #[test] fn unicode_fragment_offsets_are_bytes_and_bounds_are_checked() {
         let html="<b>剪贴板 &amp; test</b>";assert_eq!(parse_cf_html(&build_cf_html(html)).unwrap(),html);
         assert!(parse_cf_html(b"StartFragment:999\r\nEndFragment:1000\r\n").is_err());

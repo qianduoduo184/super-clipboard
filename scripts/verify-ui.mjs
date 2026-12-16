@@ -155,6 +155,22 @@ try {
     await page.goto(base, {waitUntil: 'domcontentloaded', timeout: 30000});
     await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor();
     assert.ok((await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).innerText()).includes('1 分钟前'));
+    const assertHistoryTextAlignment = async () => {
+      const layout = await page.locator('.history-item').evaluateAll(rows => rows.map(row => {
+        const rect = selector => {const r = (selector ? row.querySelector(selector) : row).getBoundingClientRect(); return {x:r.x,y:r.y,width:r.width,height:r.height};};
+        return {image:row.classList.contains('image-row'),row:rect(),main:rect('.item-main'),title:rect('.item-preview-line'),meta:rect('.item-meta')};
+      }));
+      const image = layout.find(row => row.image);
+      const text = layout.find(row => !row.image);
+      assert.ok(image && text, 'mixed image and text rows must be visible');
+      assert.ok(Math.abs(image.main.x - text.main.x) <= .5, `image and text columns must align: ${JSON.stringify(layout)}`);
+      for (const row of [image,text]) {
+        const gap = row.meta.y - row.title.y - row.title.height;
+        assert.ok(gap >= 4 && gap <= 8, `title and source must stay together: ${JSON.stringify(row)}`);
+        assert.ok(Math.abs(row.main.y + row.main.height/2 - row.row.y - row.row.height/2) <= 1, `text block must be centered: ${JSON.stringify(row)}`);
+      }
+    };
+    await assertHistoryTextAlignment();
     const search = page.getByRole('textbox', {name: '搜索剪贴板记录'});
     const workspaceBounds = () => page.evaluate(() => Object.fromEntries(['.workspace-header', '.app-mark', '.workspace-header h1', '.toolbar-actions', '.workspace-tabs', '.workspace-header [aria-label="打开设置"]', '.search-row', '.search-row > svg', '.search-row input'].map(selector => {const box = document.querySelector(selector).getBoundingClientRect(); return [selector, {x: box.x, y: box.y, width: box.width, height: box.height}];})));
     const clipboardBounds = await workspaceBounds();
@@ -219,9 +235,11 @@ try {
     assert.ok(!(await search.getAttribute('placeholder')).includes('来源'));
     await page.getByRole('button', {name: '粘贴记录：长条截图', exact: true}).hover();
     assert.notEqual(await page.locator('.history-item.selected').evaluate(element => getComputedStyle(element).backgroundColor), await page.getByRole('button', {name: '粘贴记录：长条截图', exact: true}).evaluate(element => getComputedStyle(element).backgroundColor));
+    await assertHistoryTextAlignment();
     assert.ok((await page.locator('.detail-record-name').textContent()).includes('第一条文本记录'));
     await page.getByRole('button', {name: '预览记录：长条截图', exact: true}).click();
     await page.getByRole('img', {name: '长条截图', exact: true}).waitFor();
+    await assertHistoryTextAlignment();
     await page.waitForFunction(() => {const image = document.querySelector('.image-media-scroll img'); const scroll = document.querySelector('.image-media-scroll'); return image?.naturalWidth === 1200 && image.clientWidth === scroll.clientWidth;});
     await page.getByRole('combobox', {name: '图片缩放'}).selectOption('actual');
     await page.waitForFunction(() => document.querySelector('.image-media-scroll img')?.clientWidth === 1200);
@@ -247,6 +265,7 @@ try {
     assert.ok((await page.locator('.detail-pane').boundingBox()).width > clipboardPane.width);
     await page.getByRole('separator').focus(); await page.keyboard.press('End');
     assert.ok(await page.locator('.history-item').evaluateAll(rows => rows.every(row => Math.abs(row.getBoundingClientRect().height - Number.parseFloat(row.style.minHeight)) < 0.5)));
+    await assertHistoryTextAlignment();
     await page.keyboard.press('ArrowRight');
     await page.getByRole('button', {name: '粘贴记录：第二条文本记录', exact: true}).click({modifiers: ['Control']});
     await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).click({modifiers: ['Control']});

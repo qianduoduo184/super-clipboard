@@ -145,7 +145,7 @@ const seedItems: ClipboardItem[] = [
 ];
 
 const HISTORY_ITEM_HEIGHT = 66;
-const HISTORY_IMAGE_ITEM_HEIGHT = 198; // 3x normal height for images
+const HISTORY_IMAGE_ITEM_HEIGHT = 80;
 const HISTORY_VIEWPORT_HEIGHT = 380;
 
 function formatTime(value: number) {
