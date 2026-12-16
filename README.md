@@ -2,7 +2,7 @@
 
 super-clipboard 是一个 Windows 优先、高性能、独立运行的剪贴板管理应用。通过「点击即粘贴」的交互模式，实现快速访问剪贴板历史并自动粘贴到当前应用。
 
-**当前仓库版本：v1.1.16**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
+**当前仓库版本：v1.1.17**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
 
 [![Release](https://img.shields.io/github/v/release/qianduoduo184/super-clipboard)](https://github.com/qianduoduo184/super-clipboard/releases)
 [![CI](https://github.com/qianduoduo184/super-clipboard/actions/workflows/ci.yml/badge.svg)](https://github.com/qianduoduo184/super-clipboard/actions)
@@ -331,7 +331,7 @@ chore: 构建/工具链相关
 
 ## 版本历史
 
-### v1.1.16（当前仓库版本）
+### v1.1.17（当前仓库版本）
 
 新增 P0–P3 效率与隐私功能，详见 [实现说明](docs/productivity-p0-p3.md)。本次源码仍需原生目标应用与跨设备场景验收。
 
