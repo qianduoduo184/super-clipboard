@@ -2,7 +2,7 @@
 
 super-clipboard 是一个 Windows 优先、高性能、独立运行的剪贴板管理应用。通过「点击即粘贴」的交互模式，实现快速访问剪贴板历史并自动粘贴到当前应用。
 
-**当前仓库版本：v1.1.17**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
+**当前仓库版本：v1.1.18**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
 
 [![Release](https://img.shields.io/github/v/release/qianduoduo184/super-clipboard)](https://github.com/qianduoduo184/super-clipboard/releases)
 [![CI](https://github.com/qianduoduo184/super-clipboard/actions/workflows/ci.yml/badge.svg)](https://github.com/qianduoduo184/super-clipboard/actions)
@@ -74,6 +74,7 @@ super-clipboard 是一个 Windows 优先、高性能、独立运行的剪贴板�
 - **搜索**：支持 Everything 多关键词、通配符和搜索表达式；目录筛选包含子目录，最近十个目录可快速切换。
 - **类型**：全部、文件夹、Word、PPT、Excel、PDF、TXT、图片和压缩文件。
 - **结果**：每页 50 条、虚拟列表、真实总数及页码跳转；默认紧凑列表，可切换普通行高。排序入口位于结果列表顶部，支持名称、路径、修改时间和大小排序。未建立快速索引的排序会显示提示。
+- **图标**：结果列表与详情标题按文件类型显示不同形状、颜色和扩展名标签，区分日志、JSON、Office、图片、音视频及其他常见类型。
 - **操作**：单击选中并预览，双击或 Enter 打开，右键打开/定位/复制完整路径。
 - **信息**：默认精简展示名称、大小和修改时间；展开「文件信息与完整路径」可查看类型、创建时间和完整路径，不可获取的数据显示「未知」。预览独立滚动，关闭预览时结果列表扩展，可拖动分栏或使用方向键调整宽度。
 - **预览**：文本、图片、PDF、DOCX/DOCM 正文及表格文字、PPTX/PPTM 幻灯片文字、Excel/CSV/TSV 表格、ZIP/RAR/7Z 等压缩包目录列表。Office 复杂版式、动画和图表不作完整还原；旧版 DOC/PPT 仅展示信息和默认程序打开入口。
@@ -331,7 +332,13 @@ chore: 构建/工具链相关
 
 ## 版本历史
 
-### v1.1.17（当前仓库版本）
+### v1.1.18（当前仓库版本）
+
+- 文件搜索结果和详情标题按文件类型显示图标，结合颜色、形状和扩展名标签区分 LOG/XLOG、JSON、Office、图片、音视频等格式。
+- 修复图片记录的文字列、标题和来源信息未与文本记录对齐的问题。
+- 修复普通复制文本被识别为 HTML 的问题，保留真正的富文本格式。
+
+### v1.1.17
 
 新增 P0–P3 效率与隐私功能，详见 [实现说明](docs/productivity-p0-p3.md)。本次源码仍需原生目标应用与跨设备场景验收。
 
