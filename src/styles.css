@@ -106,7 +106,30 @@ body {
 .file-result { display: flex; align-items: center; gap: 12px; width: 100%; height: 84px; text-align: left; border: 0; border-bottom: 1px solid var(--border-soft); padding: 12px; background: var(--panel); color: var(--text); cursor: pointer; }
 .file-result:hover { background: var(--hover); }
 .file-result.selected { background: var(--selected); box-shadow: inset 3px 0 var(--primary); }
-.file-result-icon { flex: 0 0 24px; color: var(--primary); }
+.file-result-icon { display: flex; flex: 0 0 34px; align-items: center; justify-content: center; }
+.file-type-icon { --file-icon-color: #52637b; --file-icon-ink: var(--file-icon-color); display: inline-flex; position: relative; flex: 0 0 34px; width: 34px; height: 36px; align-items: center; justify-content: center; color: var(--file-icon-ink); }
+.file-type-icon.has-badge { align-items: flex-start; }
+.file-type-icon > svg { flex-shrink: 0; }
+.file-type-badge { position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); min-width: 22px; max-width: 34px; height: 13px; padding: 0 3px; border-radius: 3px; background: var(--file-icon-color); color: #fff; font: 700 8px/13px ui-sans-serif, system-ui, sans-serif; letter-spacing: .2px; text-align: center; white-space: nowrap; overflow: hidden; box-sizing: border-box; }
+.file-type-icon[data-file-icon="folder"], .file-type-icon[data-file-icon="archive"], .file-type-icon[data-file-icon="log"] { --file-icon-color: #a9690d; }
+.file-type-icon[data-file-icon="word"], .file-type-icon[data-file-icon="code"] { --file-icon-color: #2563c9; }
+.file-type-icon[data-file-icon="spreadsheet"], .file-type-icon[data-file-icon="database"] { --file-icon-color: #187748; }
+.file-type-icon[data-file-icon="presentation"] { --file-icon-color: #bc4e16; }
+.file-type-icon[data-file-icon="pdf"] { --file-icon-color: #c73340; }
+.file-type-icon[data-file-icon="markdown"], .file-type-icon[data-file-icon="image"], .file-type-icon[data-file-icon="script"] { --file-icon-color: #087d88; }
+.file-type-icon[data-file-icon="data"], .file-type-icon[data-file-icon="video"], .file-type-icon[data-file-icon="font"] { --file-icon-color: #7c42b9; }
+.file-type-icon[data-file-icon="audio"] { --file-icon-color: #b13782; }
+.file-type-icon[data-file-icon="executable"], .file-type-icon[data-file-icon="disk"], .file-type-icon[data-file-icon="shortcut"] { --file-icon-color: #4264a5; }
+:root[data-theme="dark"] .file-type-icon { --file-icon-ink: #a7b8cc; }
+:root[data-theme="dark"] .file-type-icon[data-file-icon="folder"], :root[data-theme="dark"] .file-type-icon[data-file-icon="archive"], :root[data-theme="dark"] .file-type-icon[data-file-icon="log"] { --file-icon-ink: #f2bd63; }
+:root[data-theme="dark"] .file-type-icon[data-file-icon="word"], :root[data-theme="dark"] .file-type-icon[data-file-icon="code"] { --file-icon-ink: #85b4ff; }
+:root[data-theme="dark"] .file-type-icon[data-file-icon="spreadsheet"], :root[data-theme="dark"] .file-type-icon[data-file-icon="database"] { --file-icon-ink: #73d4a0; }
+:root[data-theme="dark"] .file-type-icon[data-file-icon="presentation"] { --file-icon-ink: #ffa875; }
+:root[data-theme="dark"] .file-type-icon[data-file-icon="pdf"] { --file-icon-ink: #ff929b; }
+:root[data-theme="dark"] .file-type-icon[data-file-icon="markdown"], :root[data-theme="dark"] .file-type-icon[data-file-icon="image"], :root[data-theme="dark"] .file-type-icon[data-file-icon="script"] { --file-icon-ink: #6bd5df; }
+:root[data-theme="dark"] .file-type-icon[data-file-icon="data"], :root[data-theme="dark"] .file-type-icon[data-file-icon="video"], :root[data-theme="dark"] .file-type-icon[data-file-icon="font"] { --file-icon-ink: #c5a0ff; }
+:root[data-theme="dark"] .file-type-icon[data-file-icon="audio"] { --file-icon-ink: #f397cd; }
+:root[data-theme="dark"] .file-type-icon[data-file-icon="executable"], :root[data-theme="dark"] .file-type-icon[data-file-icon="disk"], :root[data-theme="dark"] .file-type-icon[data-file-icon="shortcut"] { --file-icon-ink: #9dbcf5; }
 .file-result-description { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .file-result-description strong { font-size: 14px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
 .file-result-description small { color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; }

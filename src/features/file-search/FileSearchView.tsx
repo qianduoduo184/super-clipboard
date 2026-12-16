@@ -1,7 +1,7 @@
 import {lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent} from 'react';
 import {convertFileSrc, isTauri} from '@tauri-apps/api/core';
 import {getCurrentWindow} from '@tauri-apps/api/window';
-import {Copy, ExternalLink, FileArchive, FileText, Folder, FolderOpen, Image, RefreshCw, Search} from 'lucide-react';
+import {Copy, ExternalLink, FileText, FolderOpen, RefreshCw, Search} from 'lucide-react';
 import {FILE_CATEGORIES, currentFileResponse, defaultFileSearchSettings, filePageOffset, fileRowHeight, fileSize, rememberDirectory} from '../../lib/file-search-model';
 import {getErrorMessage} from '../../lib/settings-model';
 import {calculateVirtualWindow} from '../../lib/history-ui';
@@ -11,6 +11,7 @@ const PdfPreview = lazy(() => import('./PdfPreview'));
 import ImagePreview from '../../components/ImagePreview';
 import WorkspaceHeader from '../../components/WorkspaceHeader';
 import WorkspaceSearch from '../../components/WorkspaceSearch';
+import FileIcon from './FileIcon';
 
 let requestSerial = 0;
 const SORTS: {key: FileSort; label: string}[] = [
@@ -18,12 +19,6 @@ const SORTS: {key: FileSort; label: string}[] = [
   {key: 'name_asc', label: '名称：升序'}, {key: 'name_desc', label: '名称：降序'},
   {key: 'path_asc', label: '路径：升序'}, {key: 'size_desc', label: '大小：最大优先'},
 ];
-function FileIcon({file}: {file: FileResult}) {
-  if (file.isDirectory) return <Folder size={22} />;
-  if (/^(zip|rar|7z|gz|tar|tgz|bz2|xz)$/.test(file.extension)) return <FileArchive size={22} />;
-  if (/^(png|jpg|jpeg|bmp|gif|webp|svg|ico)$/.test(file.extension)) return <Image size={22} />;
-  return <FileText size={22} />;
-}
 function date(value: number | null) {return value == null ? '未知' : new Date(value).toLocaleString();}
 
 function PreviewPane({file, enabled, report}: {file: FileResult | null; enabled: boolean; report: (message: string) => void}) {

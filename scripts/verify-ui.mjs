@@ -129,7 +129,25 @@ try {
           if (command === 'select_directory') return 'C:\\UI Test';
           if (command === 'get_file_search_status') return {state: 'ready', exePath: state.settings.file_search.everything_path || 'C:\\Everything.exe', version: '1.4.1', indexReady: true, fastSorts: ['modified_desc', 'modified_asc', 'name_asc', 'name_desc', 'size_desc', 'path_asc'], message: '已连接 Everything'};
           if (command === 'search_files') {
-            const request = args.request; const extension = request.category === 'images' ? 'svg' : request.category === 'excel' ? 'xlsx' : request.category === 'txt' ? 'txt' : request.category === 'word' ? 'docx' : request.category === 'ppt' ? 'pptx' : request.category === 'archives' ? 'zip' : 'pdf';
+            const request = args.request;
+            if (request.query === '图标回归') {
+              const samples = [
+                ['MM_WETYPE_20261216.xlog', 'xlog', false], ['settings_diagnostic.log', 'log', false],
+                ['scope_v3.json', 'json', false], ['__sentry-breadcrumb2', '', false], ['说明.txt', 'txt', false],
+                ['项目说明.docx', 'docx', false], ['预算.xlsx', 'xlsx', false], ['演示.pptx', 'pptx', false],
+                ['手册.pdf', 'pdf', false], ['照片.png', 'png', false], ['备份.zip', 'zip', false],
+                ['音乐.mp3', 'mp3', false], ['视频.mp4', 'mp4', false], ['index.ts', 'ts', false],
+                ['settings.ini', 'ini', false], ['build.ps1', 'ps1', false], ['工具.exe', 'exe', false],
+                ['系统.iso', 'iso', false], ['数据.sqlite', 'sqlite', false], ['字体.ttf', 'ttf', false],
+                ['快捷方式.lnk', 'lnk', false], ['资料.zip', 'zip', true], ['样本.customextension', 'customextension', false],
+              ];
+              const items = samples.map(([name, extension, isDirectory], index) => {
+                const file = {token: `icons-${index}`, name, extension, isDirectory, fullPath: `C:\\UI Test\\${name}`, size: 1024, modifiedAt: Date.now(), createdAt: Date.now()};
+                state.files.set(file.token, file); return file;
+              });
+              return {requestId: request.requestId, items, total: items.length, nextOffset: null, effectiveSort: request.sort, elapsedMs: 12};
+            }
+            const extension = request.category === 'images' ? 'svg' : request.category === 'excel' ? 'xlsx' : request.category === 'txt' ? 'txt' : request.category === 'word' ? 'docx' : request.category === 'ppt' ? 'pptx' : request.category === 'archives' ? 'zip' : 'pdf';
             const items = Array.from({length: Math.min(50, 120 - request.offset)}, (_, row) => {
               const index = request.offset + row;
               const item = {token: `file-${extension}-${index}`, name: `${request.rootPath ? '目录文件' : '预览验证'}-${index}.${extension}`, extension, isDirectory: false, fullPath: `C:\\UI Test\\${'很长的文件路径\\'.repeat(8)}预览验证-${index}.${extension}`, size: 1024, modifiedAt: Date.now(), createdAt: Date.now()};
@@ -140,6 +158,7 @@ try {
           if (command === 'get_file_search_detail') return state.files.get(args.token);
           if (command === 'get_file_preview') {
             const file = state.files.get(args.request.token);
+            if (file.token.startsWith('icons-')) return {requestId: args.request.requestId, kind: 'unsupported', text: null, sheets: [], rows: [], slide: 0, slideCount: 0, entries: [], mediaToken: null, truncated: false, message: '此格式仅显示文件信息'};
             const kind = file.extension === 'svg' ? 'image' : file.extension === 'xlsx' ? 'table' : ['txt', 'docx'].includes(file.extension) ? 'text' : file.extension === 'pptx' ? 'slides' : file.extension === 'zip' ? 'archive' : 'pdf';
             return {requestId: args.request.requestId, kind, text: '文本预览内容\n'.repeat(300), sheets: kind === 'table' ? ['工作表1', '工作表2'] : [], sheet: args.request.sheet || '工作表1', rows: Array.from({length: 200}, (_, index) => [`第${index + 1}行`, '单元格内容', '100']), slide: args.request.slide || 0, slideCount: 2, entries: [{name: 'archive.txt', isDirectory: false, size: 100}], mediaToken: kind === 'pdf' ? 'pdf' : kind === 'image' ? 'image' : null, truncated: false, message: null};
           }
@@ -287,6 +306,24 @@ try {
 
     await page.getByRole('button', {name: '文件搜索', exact: true}).click();
     const results = page.locator('.file-results'); await results.getByRole('option').first().waitFor();
+    const assertFileIcon = async (kind, badge) => {
+      await page.waitForFunction(kind => document.querySelector('.file-result.selected [data-file-icon]')?.dataset.fileIcon === kind
+        && document.querySelector('.file-detail-header [data-file-icon]')?.dataset.fileIcon === kind, kind);
+      const appearance = await page.evaluate(() => {
+        const row = document.querySelector('.file-result.selected');
+        const listIcon = row.querySelector('[data-file-icon]');
+        const detailIcon = document.querySelector('.file-detail-header [data-file-icon]');
+        const rect = element => {const box = element.getBoundingClientRect(); return {x: box.x, y: box.y, right: box.right, bottom: box.bottom};};
+        return {list: listIcon.outerHTML, detail: detailIcon.outerHTML, badge: listIcon.querySelector('.file-type-badge')?.textContent ?? '',
+          color: getComputedStyle(listIcon).color, shape: listIcon.querySelector('svg').innerHTML, iconBox: rect(listIcon), rowBox: rect(row)};
+      });
+      assert.equal(appearance.list, appearance.detail, 'result and detail must show the same file icon');
+      assert.equal(appearance.badge, badge);
+      assert.ok(appearance.iconBox.x >= appearance.rowBox.x && appearance.iconBox.right <= appearance.rowBox.right
+        && appearance.iconBox.y >= appearance.rowBox.y && appearance.iconBox.bottom <= appearance.rowBox.bottom, 'file icon must fit inside the result row');
+      return appearance;
+    };
+    await assertFileIcon('pdf', 'PDF');
     await page.waitForTimeout(150);
     const beforeBackgroundEvents = await page.evaluate(() => window.__uiFixture.calls.filter(call => ['search_items', 'get_item_detail'].includes(call.command)).length);
     await page.evaluate(() => {for (let i = 0; i < 5; i++) window.__uiFixture.emit('clipboard-changed');});
@@ -325,6 +362,7 @@ try {
     await page.getByRole('combobox', {name: 'PDF 缩放'}).selectOption('fit');
     await page.getByRole('checkbox', {name: '紧凑列表'}).uncheck();
     assert.ok(await results.getByRole('option').first().evaluate(element => element.clientHeight >= 82));
+    await assertFileIcon('pdf', 'PDF');
     await page.getByRole('checkbox', {name: '紧凑列表'}).check();
     const separator = page.getByRole('separator'); const panelBefore = await page.locator('.file-detail').boundingBox();
     const handle = await separator.boundingBox();
@@ -358,14 +396,45 @@ try {
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     console.log(`PASS ${profile.name}: compact rows, split pane, PDF DPI/scroll/zoom, paging, sorting and keyboard`);
 
-    await page.getByRole('button', {name: 'Excel', exact: true}).click(); await page.locator('.file-table tbody tr').first().waitFor();
+    await page.getByRole('button', {name: 'Excel', exact: true}).click(); await page.locator('.file-table tbody tr').first().waitFor(); await assertFileIcon('spreadsheet', 'XLSX');
     await page.getByRole('combobox', {name: '工作表', exact: true}).selectOption('工作表2');
-    await page.getByRole('button', {name: 'TXT', exact: true}).click(); await page.locator('.file-text').waitFor();
-    await page.getByRole('button', {name: 'Word', exact: true}).click(); await page.locator('.file-text').waitFor();
-    await page.getByRole('button', {name: 'PPT', exact: true}).click(); await page.getByRole('button', {name: '下一张', exact: true}).waitFor();
+    await page.getByRole('button', {name: 'TXT', exact: true}).click(); await page.locator('.file-text').waitFor(); await assertFileIcon('text', 'TXT');
+    await page.getByRole('button', {name: 'Word', exact: true}).click(); await page.locator('.file-text').waitFor(); await assertFileIcon('word', 'DOCX');
+    await page.getByRole('button', {name: 'PPT', exact: true}).click(); await page.getByRole('button', {name: '下一张', exact: true}).waitFor(); await assertFileIcon('presentation', 'PPTX');
     await page.getByRole('button', {name: '下一张', exact: true}).click(); await page.waitForFunction(() => document.querySelector('.file-preview-body .file-preview-controls')?.textContent.includes('2 / 2'));
-    await page.getByRole('button', {name: '压缩文件', exact: true}).click(); await page.locator('.file-archive-list').getByText('archive.txt', {exact: true}).waitFor();
-    await page.getByRole('button', {name: '图片', exact: true}).click(); await page.getByRole('combobox', {name: '图片缩放'}).waitFor();
+    await page.getByRole('button', {name: '压缩文件', exact: true}).click(); await page.locator('.file-archive-list').getByText('archive.txt', {exact: true}).waitFor(); await assertFileIcon('archive', 'ZIP');
+    await page.getByRole('button', {name: '图片', exact: true}).click(); await page.getByRole('combobox', {name: '图片缩放'}).waitFor(); await assertFileIcon('image', 'SVG');
+    await page.getByRole('button', {name: '全部', exact: true}).click();
+    await searchFiles.fill('图标回归');
+    await results.getByRole('option', {name: /MM_WETYPE_20261216/}).waitFor();
+    await assertFileIcon('log', 'XLOG');
+    await page.screenshot({path: resolve(output, `${profile.name}-file-icons.png`)});
+    const iconCases = [
+      ['MM_WETYPE_20261216.xlog', 'log', 'XLOG'], ['settings_diagnostic.log', 'log', 'LOG'],
+      ['scope_v3.json', 'data', 'JSON'], ['__sentry-breadcrumb2', 'file', ''], ['说明.txt', 'text', 'TXT'],
+      ['项目说明.docx', 'word', 'DOCX'], ['预算.xlsx', 'spreadsheet', 'XLSX'], ['演示.pptx', 'presentation', 'PPTX'],
+      ['手册.pdf', 'pdf', 'PDF'], ['照片.png', 'image', 'PNG'], ['备份.zip', 'archive', 'ZIP'],
+      ['音乐.mp3', 'audio', 'MP3'], ['视频.mp4', 'video', 'MP4'], ['index.ts', 'code', 'TS'],
+      ['settings.ini', 'config', 'INI'], ['build.ps1', 'script', 'PS1'], ['工具.exe', 'executable', 'EXE'],
+      ['系统.iso', 'disk', 'ISO'], ['数据.sqlite', 'database', 'SQLI'], ['字体.ttf', 'font', 'TTF'],
+      ['快捷方式.lnk', 'shortcut', 'LNK'], ['资料.zip', 'folder', ''], ['样本.customextension', 'file', 'CUST'],
+    ];
+    const appearances = new Map();
+    for (const [index, [name, kind, badge]] of iconCases.entries()) {
+      await results.evaluate((element, top) => {element.scrollTop = top;}, index * 60);
+      await results.getByRole('option').filter({has: page.getByText(name, {exact: true})}).click();
+      appearances.set(kind, await assertFileIcon(kind, badge));
+    }
+    assert.ok(new Set([...appearances.values()].map(icon => icon.color)).size >= 7, 'file types must have distinct colors');
+    assert.equal(new Set(['log', 'data', 'file'].map(kind => appearances.get(kind).shape)).size, 3, 'log, JSON and generic files must have distinct shapes');
+    await page.getByRole('checkbox', {name: '紧凑列表'}).uncheck();
+    await results.getByRole('option', {name: /MM_WETYPE_20261216/}).click();
+    await assertFileIcon('log', 'XLOG');
+    await page.screenshot({path: resolve(output, `${profile.name}-file-icons-regular.png`)});
+    await page.getByRole('checkbox', {name: '紧凑列表'}).check();
+    await assertFileIcon('log', 'XLOG');
+    console.log(`PASS ${profile.name}: file type shapes, colors, badges, fallback and list/detail consistency across virtual scrolling`);
+
     await page.getByRole('button', {name: '打开设置', exact: true}).click();
     await page.getByRole('button', {name: '跟随系统', exact: true}).waitFor();
     const generalSection = page.locator('.settings-section[aria-labelledby="settings-general-title"]');
