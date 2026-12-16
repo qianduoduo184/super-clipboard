@@ -85,7 +85,7 @@ export default function ProductivityPanel({item,ids,onClose,onChanged,onQuery,on
           <button disabled={busy||!dashboard.security.unlocked} onClick={()=>void run(async()=>setVault(await api.vaultAction('list')),'保险箱已加载',false)}>加载保险箱</button>
           <input aria-label="保险箱标题" placeholder="标题" value={vaultTitle} onChange={e=>setVaultTitle(e.target.value)}/><textarea aria-label="保险箱内容" placeholder="内容" value={vaultText} onChange={e=>setVaultText(e.target.value)}/>
           <button disabled={busy||!dashboard.security.unlocked||!vaultTitle} onClick={()=>void run(async()=>{setVault(await api.vaultAction('save',{id:crypto.randomUUID(),title:vaultTitle,content:vaultText}));setVaultTitle('');setVaultText('');},'已加密保存',false)}>保存到保险箱</button>
-          {vault.map(entry=><details key={entry.id}><summary>{entry.title}</summary><pre>{entry.content}</pre><button onClick={()=>void run(()=>navigator.clipboard.writeText(entry.content),'保险箱内容已复制到系统剪贴板',false)}>复制</button><button onClick={()=>void run(async()=>setVault(await api.vaultAction('delete',null,entry.id)),'已删除',false)}>删除</button></details>)}
+          {vault.map(entry=><details key={entry.id}><summary>{entry.title}</summary><pre>{entry.content}</pre><button disabled={busy||!dashboard.security.unlocked} onClick={()=>void run(()=>api.vaultAction('copy',null,entry.id),'保险箱内容已复制到系统剪贴板',false)}>复制</button><button onClick={()=>void run(async()=>setVault(await api.vaultAction('delete',null,entry.id)),'已删除',false)}>删除</button></details>)}
         </div>
       </>}
       {tab==='sync'&&<div className="feature-section"><h3>按需加密同步 <Tip text="当前传输文本、HTML、标签和备注；图片、文件路径、加密条目和保险箱不参与同步。设备快照与删除标记用共享口令端到端加密；离线设备稍后再次手动同步。同时间冲突按内容确定性取舍，已有重复内容跳过。网络凭据仅保留在当前面板内。"/></h3>

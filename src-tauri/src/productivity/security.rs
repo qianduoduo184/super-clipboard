@@ -200,6 +200,24 @@ impl SecuritySession {
             unlocked: self.key.is_some(),
         }
     }
+    pub fn copy_vault_entry(
+        &mut self,
+        root: &Path,
+        minutes: u64,
+        id: &str,
+        write: impl FnOnce(&str) -> Result<()>,
+    ) -> Result<()> {
+        let key = self.key(minutes)?;
+        let cipher: String = vault(root)?.query_row(
+            "SELECT cipher FROM entries WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        let plaintext = open(key, &cipher, format!("vault/{id}").as_bytes())?;
+        let entry: VaultEntry = serde_json::from_slice(&plaintext)?;
+        let content = Zeroizing::new(entry.content);
+        write(&content)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -332,6 +350,39 @@ pub fn vault_delete(root: &Path, id: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn vault_copy_rechecks_lock_and_expiry_before_writing() {
+        let root = std::env::temp_dir().join(format!("vault-copy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut session = SecuritySession::default();
+        session.configure(&root, "vault copy test password").unwrap();
+        vault_save(&root, session.key(5).unwrap(), VaultEntry {
+            id: "entry".into(), title: "private title".into(), content: "stored secret".into(),
+        }).unwrap();
+        session.lock();
+        assert!(session.copy_vault_entry(&root, 5, "entry", |_| panic!("locked vault must not write")).is_err());
+        session.unlock(&root, "vault copy test password").unwrap();
+        let mut copied = String::new();
+        session.copy_vault_entry(&root, 5, "entry", |text| {copied = text.into(); Ok(())}).unwrap();
+        assert_eq!(copied, "stored secret");
+        session.last_used = Some(Instant::now() - std::time::Duration::from_secs(61));
+        assert!(session.copy_vault_entry(&root, 1, "entry", |_| panic!("expired vault must not write")).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn vault_copy_rejects_missing_and_unauthenticated_entries() {
+        let root = std::env::temp_dir().join(format!("vault-copy-invalid-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut session = SecuritySession::default();
+        session.configure(&root, "vault copy test password").unwrap();
+        assert!(session.copy_vault_entry(&root, 5, "missing", |_| panic!("missing entry must not write")).is_err());
+        let cipher = seal(session.key(5).unwrap(), br#"{"id":"other","title":"","content":"secret"}"#, b"vault/other").unwrap();
+        vault(&root).unwrap().execute("INSERT INTO entries VALUES('entry',?1)", [cipher]).unwrap();
+        assert!(session.copy_vault_entry(&root, 5, "entry", |_| panic!("invalid authentication must not write")).is_err());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn encrypted_history_backup_restores_metadata_and_wrapped_key() {
         use crate::blobs::store::ImageBlobStore;

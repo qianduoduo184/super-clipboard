@@ -71,6 +71,8 @@ try {
       state.emit = event => {const listener = state.listeners[event]; if (!listener) throw new Error(`No listener for ${event}`); window[`_${listener.handler}`]({event, id: listener.id, payload: null});};
       state.visible = true;
       state.tags=[];state.notes={};state.queue={ids:[],completed:0,busy:false,cancelled:false,error:null};state.security={configured:false,unlocked:false};
+      state.vault=[{id:'vault-1',title:'保险箱回归记录',content:'vault secret fixture'}];state.vaultCopies=[];state.browserClipboardWrites=[];state.lockVaultOnCopy=false;
+      Object.defineProperty(navigator,'clipboard',{value:{writeText:async text=>{state.browserClipboardWrites.push(text);throw new Error('保险箱不得使用浏览器剪贴板写入');}},configurable:true});
       let callbackId = 0;
       window.__TAURI_INTERNALS__ = {
         metadata: {currentWindow: {label: 'main'}, currentWebview: {label: 'main'}},
@@ -82,6 +84,14 @@ try {
           if (command === 'set_shortcut_capture') { state.captureTarget = args.target; return; }
           if (command === 'get_settings') return structuredClone(state.settings);
           if (command === 'get_feature_dashboard') return {tags:state.tags,metadata:args.id?{item_id:args.id,note:state.notes[args.id]??'',tags:state.tags,ocr:'',encrypted:false,modified_at:0}:null,queue:state.queue,security:state.security,options:state.settings.productivity};
+          if (command === 'security_action') {state.security={configured:true,unlocked:args.action!=='lock'};return structuredClone(state.security);}
+          if (command === 'vault_action') {
+            if (args.action==='copy'&&state.lockVaultOnCopy) state.security.unlocked=false;
+            if (!state.security.unlocked) throw new Error('请先解锁加密功能');
+            if (args.action==='copy') {if(args.id!=='vault-1'||args.entry!==null) throw new Error('保险箱复制只应提交记录 ID');state.vaultCopies.push(args.id);return [];}
+            if (args.action==='list') return structuredClone(state.vault);
+            throw new Error(`Unexpected vault action: ${args.action}`);
+          }
           if (command === 'save_tag') {state.tags.push(args.tag);return;}
           if (command === 'delete_tag') {state.tags=state.tags.filter(tag=>tag.id!==args.id);return;}
           if (command === 'update_item_metadata') {for(const id of args.ids) state.notes[id]=args.note;return;}
@@ -183,6 +193,24 @@ try {
     await page.waitForFunction(()=>document.documentElement.style.getPropertyValue('--ui-scale')==='1');
     const featureBox=await features.boundingBox();assert.ok(featureBox.x>=0&&featureBox.y>=0&&featureBox.x+featureBox.width<=profile.width+.5&&featureBox.y+featureBox.height<=profile.height+.5);
     await page.screenshot({path:resolve(output,`${profile.name}-productivity.png`)});
+    await features.getByRole('button',{name:'安全',exact:true}).click();
+    await features.getByLabel('加密口令',{exact:true}).fill('vault test password');
+    await features.getByRole('button',{name:'设置口令',exact:true}).click();
+    await features.getByRole('status').filter({hasText:'已解锁'}).waitFor();
+    await features.getByRole('button',{name:'加载保险箱',exact:true}).click();
+    const vaultEntry=features.locator('details').filter({hasText:'保险箱回归记录'});
+    await vaultEntry.locator('summary').click();
+    await vaultEntry.getByRole('button',{name:'复制',exact:true}).click();
+    await features.getByRole('status').filter({hasText:'保险箱内容已复制到系统剪贴板'}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.__uiFixture.vaultCopies),['vault-1']);
+    assert.deepEqual(await page.evaluate(()=>window.__uiFixture.browserClipboardWrites),[]);
+    await page.evaluate(()=>{window.__uiFixture.lockVaultOnCopy=true;});
+    await vaultEntry.getByRole('button',{name:'复制',exact:true}).click();
+    await features.getByRole('status').filter({hasText:'请先解锁加密功能'}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>window.__uiFixture.vaultCopies),['vault-1']);
+    assert.deepEqual(await page.evaluate(()=>window.__uiFixture.browserClipboardWrites),[]);
+    await features.getByRole('button',{name:'立即锁定',exact:true}).click();
+    await features.getByRole('status').filter({hasText:'已锁定'}).waitFor();
     await features.getByRole('button',{name:'关闭效率面板',exact:true}).click();
     console.log(`PASS ${profile.name}: Ctrl digits, Shift+Enter, tags, notes, queue, themes and feature panel bounds`);
     await search.focus();

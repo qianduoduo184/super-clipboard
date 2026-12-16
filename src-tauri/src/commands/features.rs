@@ -480,6 +480,15 @@ pub async fn vault_action(
             .productivity
             .auto_lock_minutes;
         let mut session = f.security.lock().map_err(|e| e.to_string())?;
+        if action == "copy" {
+            session.copy_vault_entry(
+                &s.app_data_dir,
+                minutes,
+                &id.ok_or("缺少条目")?,
+                crate::clipboard::win::write_text_to_clipboard,
+            ).map_err(|e| e.to_string())?;
+            return Ok(Vec::new());
+        }
         let key = session.key(minutes).map_err(|e| e.to_string())?;
         match action.as_str() {
             "save" => crate::productivity::security::vault_save(

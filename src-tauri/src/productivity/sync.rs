@@ -51,7 +51,10 @@ impl ClipboardRepository {
         let mut records = vec![];
         for item in self.list_items_for_backup(10000)? {
             let meta = self.metadata(&item.id)?;
-            if !meta.encrypted && matches!(item.item_type.as_str(), "text" | "html") {
+            if !meta.encrypted
+                && !meta.tags.iter().any(|tag| tag.sensitive)
+                && matches!(item.item_type.as_str(), "text" | "html")
+            {
                 records.push(SyncRecord {
                     item,
                     metadata: meta,
@@ -113,6 +116,8 @@ impl ClipboardRepository {
             );
         }
         let tx = self.conn.unchecked_transaction()?;
+        let sensitive_names: std::collections::HashSet<_> = self.tags()?.into_iter()
+            .filter(|tag| tag.sensitive).map(|tag| tag.name).collect();
         let mut report = SyncReport::default();
         for tombstone in packet.tombstones {
             ensure!(
@@ -120,14 +125,8 @@ impl ClipboardRepository {
                 "无效删除记录"
             );
             tx.execute("INSERT INTO sync_tombstones VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET modified_at=max(modified_at,excluded.modified_at)",params![tombstone.id,tombstone.modified_at])?;
-            let encrypted: Option<bool> = tx
-                .query_row(
-                    "SELECT sealed IS NOT NULL FROM item_metadata WHERE item_id=?1",
-                    [&tombstone.id],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if encrypted != Some(true) {
+            let local_meta = self.metadata(&tombstone.id)?;
+            if !local_meta.encrypted && !local_meta.tags.iter().any(|tag| tag.sensitive) {
                 report.deleted+=tx.execute("UPDATE clipboard_items SET deleted_at=?2 WHERE id=?1 AND deleted_at IS NULL AND max(updated_at,COALESCE((SELECT modified_at FROM item_metadata WHERE item_id=?1),0))<=?2",params![tombstone.id,tombstone.modified_at])?;
                 tx.execute("DELETE FROM clipboard_items_fts WHERE rowid IN (SELECT rowid FROM clipboard_items WHERE id=?1 AND deleted_at IS NOT NULL)",[&tombstone.id])?;
             }
@@ -135,6 +134,15 @@ impl ClipboardRepository {
         for record in packet.records {
             let i = record.item;
             let meta = record.metadata;
+            let old_meta = self.metadata(&i.id)?;
+            // Older clients may publish decrypted records with sensitive tags. Skip the
+            // entire record before writing any plaintext or changing local protection.
+            if old_meta.encrypted || old_meta.tags.iter().any(|tag| tag.sensitive)
+                || meta.tags.iter().any(|tag| tag.sensitive || sensitive_names.contains(&tag.name))
+            {
+                report.skipped += 1;
+                continue;
+            }
             let version = i.updated_at.max(meta.modified_at);
             let tomb: Option<i64> = tx
                 .query_row(
@@ -143,13 +151,12 @@ impl ClipboardRepository {
                     |r| r.get(0),
                 )
                 .optional()?;
-            if tomb.is_some_and(|t| t >= version) || self.metadata(&i.id)?.encrypted {
+            if tomb.is_some_and(|t| t >= version) {
                 report.skipped += 1;
                 continue;
             }
             let old = self.get_item(&i.id)?;
             if let Some(old) = old {
-                let old_meta = self.metadata(&i.id)?;
                 let old_version = old.updated_at.max(old_meta.modified_at);
                 // Equal timestamps use a deterministic lexicographic representation.
                 let winner = version > old_version
@@ -170,12 +177,7 @@ impl ClipboardRepository {
             tx.execute("INSERT INTO item_metadata(item_id,note,ocr,modified_at) VALUES(?1,?2,?3,?4) ON CONFLICT(item_id) DO UPDATE SET note=excluded.note,ocr=excluded.ocr,modified_at=excluded.modified_at",params![i.id,meta.note,meta.ocr,meta.modified_at])?;
             tx.execute("DELETE FROM item_tags WHERE item_id=?1", [&i.id])?;
             for tag in meta.tags {
-                ensure!(!tag.sensitive, "同步禁止敏感标签");
                 let tags = self.tags()?;
-                ensure!(
-                    !tags.iter().any(|t| t.name == tag.name && t.sensitive),
-                    "同步标签与本机敏感标签冲突，请更改标签名称"
-                );
                 let matched = tags
                     .iter()
                     .find(|t| t.name == tag.name)
@@ -582,6 +584,140 @@ mod tests {
         assert!(b.get_item(&i.id).unwrap().is_none());
     }
     #[test]
+    fn tag_deletion_syncs_and_stale_snapshots_cannot_restore_associations() {
+        let a = repository();
+        let b = repository();
+        let i = item(&a, "tagged text");
+        a.save_tag(Tag {
+            id: "work".into(), name: "Work".into(), color: "#123456".into(), sensitive: false,
+        }).unwrap();
+        a.update_metadata(&[i.id.clone()], Some("keep note"), Some(&["work".into()])).unwrap();
+        let device = uuid::Uuid::new_v4().to_string();
+        let stale = a.sync_packet(device.clone()).unwrap();
+        b.merge_packet(stale.clone()).unwrap();
+        let old_version = a.metadata(&i.id).unwrap().modified_at.max(i.updated_at);
+
+        a.delete_tag("work").unwrap();
+        assert!(a.metadata(&i.id).unwrap().modified_at > old_version);
+        assert_eq!(b.merge_packet(a.sync_packet(device.clone()).unwrap()).unwrap().imported, 1);
+        assert!(b.metadata(&i.id).unwrap().tags.is_empty());
+        assert_eq!(b.metadata(&i.id).unwrap().note, "keep note");
+        assert_eq!(b.merge_packet(stale.clone()).unwrap().skipped, 1);
+        assert_eq!(a.merge_packet(stale).unwrap().skipped, 1);
+        assert!(a.tags().unwrap().is_empty());
+        b.edit_text(&i.id, &i.hash, "edited after deleting tag").unwrap();
+        assert_eq!(a.merge_packet(b.sync_packet(device).unwrap()).unwrap().imported, 1);
+        assert_eq!(a.get_item(&i.id).unwrap().unwrap().content.as_deref(), Some("edited after deleting tag"));
+        assert!(a.metadata(&i.id).unwrap().tags.is_empty());
+        assert!(a.tags().unwrap().is_empty());
+    }
+
+    #[test]
+    fn decrypted_sensitive_records_stay_out_of_sync_without_blocking_public_records() {
+        let a = repository();
+        let b = repository();
+        let private = item(&a, "private content");
+        let public = item(&a, "public content");
+        let device = uuid::Uuid::new_v4().to_string();
+        b.merge_packet(a.sync_packet(device.clone()).unwrap()).unwrap();
+        a.save_tag(Tag {
+            id: "private".into(), name: "Private".into(), color: "#123456".into(), sensitive: true,
+        }).unwrap();
+        a.update_metadata_with_key(&[private.id.clone()], Some("private note"), Some(&["private".into()]), Some(&[7; 32])).unwrap();
+        a.decrypt_item(&private.id, &[7; 32]).unwrap();
+        let meta = a.metadata(&private.id).unwrap();
+        assert!(!meta.encrypted && meta.tags.iter().any(|tag| tag.sensitive));
+        let packet = a.sync_packet(device).unwrap();
+        assert_eq!(packet.records.len(), 1);
+        assert_eq!(packet.records[0].item.id, public.id);
+        let serialized = serde_json::to_string(&packet).unwrap();
+        assert!(!serialized.contains("private content") && !serialized.contains("private note"));
+        let report = b.merge_packet(packet).unwrap();
+        assert_eq!((report.deleted, report.skipped), (1, 1));
+        assert!(b.get_item(&private.id).unwrap().is_none());
+        assert!(b.get_item(&public.id).unwrap().is_some());
+        assert!(b.tags().unwrap().is_empty());
+        // Explicitly removing the sensitive tag opts the decrypted record back into sync.
+        a.update_metadata(&[private.id.clone()], None, Some(&[])).unwrap();
+        let packet = a.sync_packet(uuid::Uuid::new_v4().to_string()).unwrap();
+        assert!(packet.records.iter().any(|r| r.item.id == private.id));
+        assert_eq!(b.merge_packet(packet).unwrap().imported, 1);
+        assert_eq!(b.get_item(&private.id).unwrap().unwrap().content, private.content);
+    }
+
+    #[test]
+    fn legacy_sensitive_records_are_skipped_without_rolling_back_public_imports() {
+        let a = repository();
+        let b = repository();
+        let private = item(&a, "legacy private content");
+        let public = item(&a, "safe to import");
+        let mut packet = a.sync_packet(uuid::Uuid::new_v4().to_string()).unwrap();
+        packet.records.iter_mut().find(|r| r.item.id == private.id).unwrap().metadata.tags.push(Tag {
+            id: "private".into(), name: "Private".into(), color: "#123456".into(), sensitive: true,
+        });
+        // Process the private record first to exercise continuation of the batch.
+        packet.records.sort_by_key(|r| r.item.id != private.id);
+        let report = b.merge_packet(packet).unwrap();
+        assert_eq!((report.imported, report.skipped), (1, 1));
+        assert!(b.get_item(&private.id).unwrap().is_none());
+        assert!(b.get_item(&public.id).unwrap().is_some());
+        assert!(b.metadata(&private.id).unwrap().note.is_empty());
+        assert!(b.tags().unwrap().is_empty());
+    }
+
+    #[test]
+    fn local_sensitive_tag_conflicts_skip_only_affected_records() {
+        let a = repository();
+        let b = repository();
+        let conflict = item(&a, "remote tagged content");
+        let public = item(&a, "unrelated public record");
+        a.save_tag(Tag {
+            id: "work".into(), name: "Work".into(), color: "#123456".into(), sensitive: false,
+        }).unwrap();
+        a.update_metadata(&[conflict.id.clone()], None, Some(&["work".into()])).unwrap();
+        b.save_tag(Tag {
+            id: "local-private".into(), name: "Work".into(), color: "#654321".into(), sensitive: true,
+        }).unwrap();
+        let report = b.merge_packet(a.sync_packet(uuid::Uuid::new_v4().to_string()).unwrap()).unwrap();
+        assert_eq!((report.imported, report.skipped), (1, 1));
+        assert!(b.get_item(&conflict.id).unwrap().is_none());
+        assert!(b.get_item(&public.id).unwrap().is_some());
+        let tags = b.tags().unwrap();
+        assert_eq!(tags.len(), 1);
+        assert!(tags[0].sensitive);
+        assert_eq!(tags[0].id, "local-private");
+    }
+
+    #[test]
+    fn remote_updates_and_deletions_preserve_local_decrypted_sensitive_records() {
+        let a = repository();
+        let b = repository();
+        let private = item(&a, "local private content");
+        let public = item(&a, "public before edit");
+        let device = uuid::Uuid::new_v4().to_string();
+        b.merge_packet(a.sync_packet(device.clone()).unwrap()).unwrap();
+        a.save_tag(Tag {
+            id: "private".into(), name: "Private".into(), color: "#123456".into(), sensitive: true,
+        }).unwrap();
+        a.update_metadata_with_key(&[private.id.clone()], Some("keep private note"), Some(&["private".into()]), Some(&[7; 32])).unwrap();
+        a.decrypt_item(&private.id, &[7; 32]).unwrap();
+        b.edit_text(&private.id, &private.hash, "remote overwrite").unwrap();
+        b.edit_text(&public.id, &public.hash, "public after edit").unwrap();
+        let mut packet = b.sync_packet(device).unwrap();
+        let future = chrono::Utc::now().timestamp_micros() + 60_000_000;
+        packet.records.iter_mut().find(|r| r.item.id == private.id).unwrap().item.updated_at = future + 1;
+        packet.tombstones.push(Tombstone {id: private.id.clone(), modified_at: future});
+        let report = a.merge_packet(packet).unwrap();
+        assert_eq!((report.imported, report.deleted, report.skipped), (1, 0, 1));
+        assert_eq!(a.get_item(&private.id).unwrap().unwrap().content, private.content);
+        let meta = a.metadata(&private.id).unwrap();
+        assert_eq!(meta.note, "keep private note");
+        assert!(meta.tags.iter().any(|tag| tag.sensitive));
+        assert_eq!(a.get_item(&public.id).unwrap().unwrap().content.as_deref(), Some("public after edit"));
+        assert!(a.sync_packet(uuid::Uuid::new_v4().to_string()).unwrap().records.iter().all(|r| r.item.id != private.id));
+    }
+
+    #[test]
     fn failed_metadata_merge_rolls_back_new_record() {
         let a = repository();
         let b = repository();
@@ -595,6 +731,57 @@ mod tests {
         });
         assert!(b.merge_packet(packet).is_err());
         assert!(b.get_item(&i.id).unwrap().is_none());
+    }
+    #[test]
+    fn overwrite_restore_survives_sync_and_keeps_real_deletions() {
+        use crate::storage::repository::RepositoryImportMode;
+        let a = repository();
+        let b = repository();
+        let mut restored = item(&a, "restore from an old backup");
+        restored.created_at = 5;
+        restored.updated_at = 10;
+        a.conn.execute(
+            "UPDATE clipboard_items SET created_at=5,updated_at=10,sort_rank=10 WHERE id=?1",
+            [&restored.id],
+        ).unwrap();
+        let removed = item(&a, "not present in the backup");
+        a.update_metadata(&[restored.id.clone()], Some("backup note"), None).unwrap();
+        let features = a.feature_backup(&[restored.clone()]).unwrap();
+        let device = uuid::Uuid::new_v4().to_string();
+        b.merge_packet(a.sync_packet(device.clone()).unwrap()).unwrap();
+        b.soft_delete(&restored.id).unwrap();
+        let stale_deletion = b.sync_packet(device.clone()).unwrap();
+
+        a.import_items_with_features(&[restored.clone()], RepositoryImportMode::Overwrite, Some(&features)).unwrap();
+        let packet = a.sync_packet(device.clone()).unwrap();
+        assert!(!packet.tombstones.iter().any(|t| t.id == restored.id));
+        assert!(packet.tombstones.iter().any(|t| t.id == removed.id));
+        let local = a.get_item(&restored.id).unwrap().unwrap();
+        assert_eq!((local.created_at, local.updated_at), (5, 10));
+        assert_eq!(a.metadata(&restored.id).unwrap().note, "backup note");
+        let report = b.merge_packet(packet).unwrap();
+        assert_eq!((report.imported, report.deleted), (1, 1));
+        assert!(b.get_item(&restored.id).unwrap().is_some());
+        assert!(b.get_item(&removed.id).unwrap().is_none());
+        a.merge_packet(stale_deletion).unwrap();
+        a.merge_packet(b.sync_packet(device).unwrap()).unwrap();
+        assert!(a.get_item(&restored.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn failed_overwrite_restore_rolls_back_history_metadata_and_tombstones() {
+        use crate::storage::repository::RepositoryImportMode;
+        let a = repository();
+        let original = item(&a, "history before restore");
+        a.update_metadata(&[original.id.clone()], Some("original note"), None).unwrap();
+        a.conn.execute_batch(
+            "CREATE TRIGGER reject_restore_metadata BEFORE INSERT ON item_metadata BEGIN SELECT RAISE(ABORT,'restore metadata failed'); END;",
+        ).unwrap();
+        let result = a.import_items_transactionally(&[original.clone()], RepositoryImportMode::Overwrite);
+        assert!(result.is_err());
+        assert_eq!(a.get_item(&original.id).unwrap().unwrap().content, original.content);
+        assert_eq!(a.metadata(&original.id).unwrap().note, "original note");
+        assert!(a.sync_packet(uuid::Uuid::new_v4().to_string()).unwrap().tombstones.is_empty());
     }
     #[test]
     fn encrypted_snapshot_is_authenticated() {

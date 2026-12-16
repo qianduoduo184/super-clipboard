@@ -181,6 +181,27 @@ impl ClipboardRepository {
     }
     pub fn delete_tag(&self, id: &str) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
+        let affected = {
+            let mut stmt = tx.prepare(
+                "SELECT c.id,max(c.updated_at,COALESCE(m.modified_at,0)) FROM clipboard_items c \
+                 JOIN item_tags t ON t.item_id=c.id LEFT JOIN item_metadata m ON m.item_id=c.id \
+                 WHERE t.tag_id=?1 AND c.deleted_at IS NULL",
+            )?;
+            let rows = stmt.query_map([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let now = chrono::Utc::now().timestamp_micros();
+        // Removing associations is a metadata edit. Advance past imported/future versions
+        // while preserving notes, OCR, encryption and the original history timestamps.
+        for (item_id, version) in affected {
+            let modified_at = now.max(version).checked_add(1)
+                .ok_or_else(|| anyhow::anyhow!("条目同步版本已超出范围"))?;
+            tx.execute(
+                "INSERT INTO item_metadata(item_id,modified_at) VALUES(?1,?2) \
+                 ON CONFLICT(item_id) DO UPDATE SET modified_at=excluded.modified_at",
+                params![item_id, modified_at],
+            )?;
+        }
         tx.execute("DELETE FROM item_tags WHERE tag_id=?1", [id])?;
         tx.execute("DELETE FROM tags WHERE id=?1", [id])?;
         tx.commit()?;
@@ -441,6 +462,74 @@ mod tests {
             item.content
         );
     }
+    #[test]
+    fn tag_deletion_advances_future_versions_and_preserves_other_fields() {
+        let repo = ClipboardRepository::open(
+            std::env::temp_dir().join(format!("tag-delete-{}.db", uuid::Uuid::new_v4())),
+        ).unwrap();
+        let tagged = repo.insert_or_touch(draft("tagged")).unwrap();
+        let missing_meta = repo.insert_or_touch(draft("no metadata row")).unwrap();
+        let unrelated = repo.insert_or_touch(draft("unrelated")).unwrap();
+        repo.save_tag(Tag {
+            id: "work".into(), name: "Work".into(), color: "#123456".into(), sensitive: false,
+        }).unwrap();
+        repo.update_metadata(&[tagged.id.clone()], Some("keep note"), Some(&["work".into()])).unwrap();
+        repo.cache_ocr_with_language(&tagged.id, &tagged.hash, "keep OCR", "zh-Hans").unwrap();
+        let future = chrono::Utc::now().timestamp_micros() + 60_000_000;
+        repo.conn.execute("UPDATE clipboard_items SET updated_at=?2 WHERE id=?1", params![tagged.id, future]).unwrap();
+        repo.conn.execute("UPDATE item_metadata SET modified_at=?2 WHERE item_id=?1", params![tagged.id, future + 10]).unwrap();
+        repo.conn.execute("INSERT INTO item_tags VALUES(?1,'work')", [&missing_meta.id]).unwrap();
+        let unrelated_meta = repo.metadata(&unrelated.id).unwrap();
+        repo.delete_tag("work").unwrap();
+
+        let meta = repo.metadata(&tagged.id).unwrap();
+        assert_eq!(meta.modified_at, future + 11);
+        assert_eq!((meta.note.as_str(), meta.ocr.as_str()), ("keep note", "keep OCR"));
+        assert_eq!(repo.ocr_language(&tagged.id).unwrap(), "zh-Hans");
+        assert!(meta.tags.is_empty());
+        assert_eq!(repo.get_item(&tagged.id).unwrap().unwrap().updated_at, future);
+        assert!(repo.metadata(&missing_meta.id).unwrap().modified_at > missing_meta.updated_at);
+        assert_eq!(repo.metadata(&unrelated.id).unwrap().modified_at, unrelated_meta.modified_at);
+        assert!(repo.tags().unwrap().is_empty());
+    }
+
+    #[test]
+    fn tag_deletion_rolls_back_versions_and_associations_on_failure() {
+        let repo = ClipboardRepository::open(
+            std::env::temp_dir().join(format!("tag-delete-rollback-{}.db", uuid::Uuid::new_v4())),
+        ).unwrap();
+        let item = repo.insert_or_touch(draft("rollback")).unwrap();
+        repo.save_tag(Tag {
+            id: "work".into(), name: "Work".into(), color: "#123456".into(), sensitive: false,
+        }).unwrap();
+        repo.update_metadata(&[item.id.clone()], Some("keep note"), Some(&["work".into()])).unwrap();
+        let before = repo.metadata(&item.id).unwrap();
+        repo.conn.execute_batch("CREATE TRIGGER reject_tag_delete BEFORE DELETE ON tags BEGIN SELECT RAISE(ABORT,'tag delete failed'); END;").unwrap();
+        assert!(repo.delete_tag("work").is_err());
+        let after = repo.metadata(&item.id).unwrap();
+        assert_eq!(after.modified_at, before.modified_at);
+        assert_eq!(after.note, before.note);
+        assert_eq!(after.tags.len(), 1);
+        assert_eq!(repo.tags().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn tag_deletion_rejects_version_overflow_without_deleting_the_tag() {
+        let repo = ClipboardRepository::open(
+            std::env::temp_dir().join(format!("tag-delete-overflow-{}.db", uuid::Uuid::new_v4())),
+        ).unwrap();
+        let item = repo.insert_or_touch(draft("overflow")).unwrap();
+        repo.save_tag(Tag {
+            id: "work".into(), name: "Work".into(), color: "#123456".into(), sensitive: false,
+        }).unwrap();
+        repo.update_metadata(&[item.id.clone()], None, Some(&["work".into()])).unwrap();
+        repo.conn.execute("UPDATE item_metadata SET modified_at=?2 WHERE item_id=?1", params![item.id, i64::MAX]).unwrap();
+        assert!(repo.delete_tag("work").is_err());
+        assert_eq!(repo.metadata(&item.id).unwrap().modified_at, i64::MAX);
+        assert_eq!(repo.metadata(&item.id).unwrap().tags.len(), 1);
+        assert_eq!(repo.tags().unwrap().len(), 1);
+    }
+
     #[test]
     fn metadata_edits_are_atomic_and_do_not_change_content() {
         let repo = ClipboardRepository::open(

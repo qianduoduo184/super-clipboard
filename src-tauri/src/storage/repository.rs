@@ -2278,6 +2278,7 @@ impl ClipboardRepository {
     }
     pub fn import_items_with_features(&self,items:&[ClipboardItem],mode:RepositoryImportMode,features:Option<&crate::productivity::metadata::FeatureBackup>)->anyhow::Result<RepositoryImportResult> {
         let transaction = self.conn.unchecked_transaction()?;
+        let restored_at = Utc::now().timestamp_micros();
         if mode == RepositoryImportMode::Overwrite {
             let final_paths = items
                 .iter()
@@ -2290,6 +2291,15 @@ impl ClipboardRepository {
                 .filter(|path| !final_paths.contains(path))
                 .collect::<Vec<_>>();
             enqueue_cleanup_paths(&transaction, &old_paths)?;
+            // Omitted records are real deletions. Keep their versions precise enough
+            // to supersede even records created during this same second.
+            transaction.execute(
+                "INSERT INTO sync_tombstones(id,modified_at)
+                 SELECT id,max(?1,updated_at,COALESCE((SELECT modified_at FROM item_metadata WHERE item_id=clipboard_items.id),0))
+                 FROM clipboard_items WHERE 1
+                 ON CONFLICT(id) DO UPDATE SET modified_at=max(modified_at,excluded.modified_at)",
+                [restored_at],
+            )?;
             transaction.execute("DELETE FROM clipboard_items_fts", [])?;
             transaction.execute("DELETE FROM clipboard_items", [])?;
         }
@@ -2335,6 +2345,28 @@ impl ClipboardRepository {
                 .ok_or_else(|| anyhow::anyhow!("imported item count overflow"))?;
         }
         if let Some(features)=features {self.restore_feature_rows(features,&imported_ids)?;}
+        if mode == RepositoryImportMode::Overwrite {
+            for id in &imported_ids {
+                let previous_version: i64 = transaction.query_row(
+                    "SELECT max(updated_at,
+                        COALESCE((SELECT modified_at FROM item_metadata WHERE item_id=?1),0),
+                        COALESCE((SELECT modified_at FROM sync_tombstones WHERE id=?1),0))
+                     FROM clipboard_items WHERE id=?1",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                let version = previous_version.max(restored_at).checked_add(1)
+                    .ok_or_else(|| anyhow::anyhow!("restored sync version overflow"))?;
+                // An explicit restore supersedes previous deletions while retaining
+                // the original history timestamps and ordering.
+                transaction.execute(
+                    "INSERT INTO item_metadata(item_id,modified_at) VALUES(?1,?2)
+                     ON CONFLICT(item_id) DO UPDATE SET modified_at=excluded.modified_at",
+                    params![id, version],
+                )?;
+                transaction.execute("DELETE FROM sync_tombstones WHERE id=?1", [id])?;
+            }
+        }
         transaction.commit()?;
         Ok(RepositoryImportResult { imported, skipped })
     }
