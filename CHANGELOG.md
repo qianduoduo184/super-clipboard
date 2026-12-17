@@ -14,6 +14,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 ### Security
 
+## [1.1.20] - 2026-12-17
+
+### Added
+- Current UI design-system analysis and a proposal to simplify navigation, content actions and settings.
+- A focused design proposal for a shared clipboard and file-search layout, controls, list rows, details and action bar.
+
+### Changed
+- Updated release descriptions, README links and version history to distinguish design proposals from implemented features.
+- The proposed interface redesign is not implemented in this release; the installer retains the existing application UI.
+
+## [1.1.19] - 2026-12-17
+
+### Changed
+- Reduced preview memory and idle resource use. Implementation and native acceptance limits are documented in docs/performance-optimization-2026-12-17.md.
+
 ## [1.1.16] - 2026-12-15
 
 ### Added
