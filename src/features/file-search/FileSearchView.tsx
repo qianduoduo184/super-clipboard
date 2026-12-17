@@ -1,6 +1,5 @@
 import {lazy, Suspense, useEffect, useMemo, useRef, useState, type KeyboardEvent} from 'react';
 import {convertFileSrc, isTauri} from '@tauri-apps/api/core';
-import {getCurrentWindow} from '@tauri-apps/api/window';
 import {Copy, ExternalLink, FileText, FolderOpen, RefreshCw, Search} from 'lucide-react';
 import {FILE_CATEGORIES, currentFileResponse, defaultFileSearchSettings, filePageOffset, fileRowHeight, fileSize, rememberDirectory} from '../../lib/file-search-model';
 import {getErrorMessage} from '../../lib/settings-model';
@@ -9,6 +8,8 @@ import {cancelFileSearch, copyFileSearchPath, getFilePreview, getFileSearchDetai
 import type {EngineStatus, FileCategory, FilePreview, FileResult, FileSearchPage, FileSearchSettings, FileSort} from './types';
 const PdfPreview = lazy(() => import('./PdfPreview'));
 import ImagePreview from '../../components/ImagePreview';
+import TextPreview from '../../components/TextPreview';
+import {hideMainWindow} from '../../lib/main-window';
 import WorkspaceHeader from '../../components/WorkspaceHeader';
 import WorkspaceSearch from '../../components/WorkspaceSearch';
 import FileIcon from './FileIcon';
@@ -21,7 +22,7 @@ const SORTS: {key: FileSort; label: string}[] = [
 ];
 function date(value: number | null) {return value == null ? '未知' : new Date(value).toLocaleString();}
 
-function PreviewPane({file, enabled, report}: {file: FileResult | null; enabled: boolean; report: (message: string) => void}) {
+function PreviewPane({file, enabled, windowVisible, report}: {file: FileResult | null; enabled: boolean; windowVisible: boolean; report: (message: string) => void}) {
   const [detail, setDetail] = useState<FileResult | null>(null);
   const [preview, setPreview] = useState<FilePreview | null>(null);
   const [sheet, setSheet] = useState<string | null>(null);
@@ -29,12 +30,14 @@ function PreviewPane({file, enabled, report}: {file: FileResult | null; enabled:
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   useEffect(() => {
+    if (!windowVisible) return;
     let ignore = false; setDetail(file); setSheet(null); setSlide(0); setPreview(null); setError('');
     if (file) void getFileSearchDetail(file.token).then(value => {if (!ignore) setDetail(value);}).catch(e => {if (!ignore) setError(getErrorMessage(e, '文件无法访问'));});
     return () => {ignore = true;};
-  }, [file?.token]);
+  }, [file?.token, windowVisible]);
   useEffect(() => {
     let ignore = false;
+    if (!windowVisible) {setLoading(false); return;}
     if (!file || !enabled) {setPreview(null); setLoading(false); return;}
     const id = ++requestSerial; setPreview(null); setLoading(true); setError('');
     void getFilePreview({token: file.token, requestId: id, sheet, slide}).then(value => {
@@ -42,7 +45,12 @@ function PreviewPane({file, enabled, report}: {file: FileResult | null; enabled:
     }).catch(e => {if (!ignore && !String(e).includes('PREVIEW_SUPERSEDED')) setError(getErrorMessage(e, '文件无法预览'));})
       .finally(() => {if (!ignore) setLoading(false);});
     return () => {ignore = true;};
-  }, [file?.token, enabled, sheet, slide]);
+  }, [file?.token, enabled, sheet, slide, windowVisible]);
+  useEffect(() => {
+    if (windowVisible) return;
+    const timer = window.setTimeout(() => setPreview(null), 30000);
+    return () => window.clearTimeout(timer);
+  }, [windowVisible]);
   if (!file) return <aside className="file-detail file-detail-empty"><FileText size={42} /><p>选择文件查看信息与预览</p></aside>;
   const info = detail ?? file;
   const mediaUrl = preview?.mediaToken ? convertFileSrc(preview.mediaToken, 'file-preview') : null;
@@ -62,24 +70,26 @@ function PreviewPane({file, enabled, report}: {file: FileResult | null; enabled:
       <button title="复制完整路径" onClick={() => void copyFileSearchPath(file.token).then(() => report('完整路径已复制')).catch(e => report(getErrorMessage(e, '复制失败')))}><Copy size={14} />复制路径</button></div>
     </div>
     <div className="file-preview-body">
+      {windowVisible && <>
       {!enabled && <p className="file-hint">文件预览已关闭</p>}
       {loading && <p role="status" className="file-hint">正在读取内容…</p>}
       {error && <p role="alert" className="file-error">{error}</p>}
       {preview?.message && <p className="file-hint">{preview.message}</p>}
       {preview?.truncated && <p className="file-hint">内容较大，当前显示有限预览。</p>}
-      {preview?.kind === 'text' && <pre className="file-text">{preview.text || '文件没有可显示的正文'}</pre>}
+      {preview?.kind === 'text' && <TextPreview key={file.token} content={preview.text || '文件没有可显示的正文'} />}
       {preview?.kind === 'image' && mediaUrl && <ImagePreview url={mediaUrl} title={info.name} />}
       {preview?.kind === 'pdf' && mediaUrl && <Suspense fallback={<p className="file-hint">正在加载 PDF 预览…</p>}><PdfPreview url={mediaUrl} /></Suspense>}
-      {preview?.kind === 'slides' && <><div className="file-preview-controls"><button disabled={slide === 0} onClick={() => setSlide(s => s - 1)}>上一张</button><span>{preview.slide + 1} / {preview.slideCount}</span><button disabled={slide + 1 >= preview.slideCount} onClick={() => setSlide(s => s + 1)}>下一张</button></div><pre className="file-text">{preview.text || '此幻灯片没有可显示的文字'}</pre></>}
+      {preview?.kind === 'slides' && <><div className="file-preview-controls"><button disabled={slide === 0} onClick={() => setSlide(s => s - 1)}>上一张</button><span>{preview.slide + 1} / {preview.slideCount}</span><button disabled={slide + 1 >= preview.slideCount} onClick={() => setSlide(s => s + 1)}>下一张</button></div><TextPreview key={`${file.token}-${slide}`} content={preview.text || '此幻灯片没有可显示的文字'} /></>}
       {preview?.kind === 'table' && <>
         {preview.sheets.length > 0 && <select className="file-sheet-select" aria-label="工作表" value={sheet ?? preview.sheet ?? ''} onChange={e => setSheet(e.target.value)}>{preview.sheets.map(name => <option key={name}>{name}</option>)}</select>}
         <div className="file-table-wrap"><table className="file-table"><tbody>{preview.rows.map((row, index) => <tr key={index}><th>{index + 1}</th>{row.map((cell, column) => <td key={column} title={cell}>{cell}</td>)}</tr>)}</tbody></table>{preview.rows.length === 0 && <p className="file-hint">工作表没有可显示的数据</p>}</div>
       </>}
       {preview?.kind === 'archive' && <ul className="file-archive-list">{preview.entries.map((entry, index) => <li key={index}><span>{entry.isDirectory ? '📁 ' : ''}{entry.name}</span><small>{entry.isDirectory ? '—' : fileSize(entry.size)}</small></li>)}</ul>}
+      </>}
     </div>
   </aside>;
 }
-export default function FileSearchView({onBack, onSettings, recording, onRecordingChange, focusRequest, onFeatures}: {onBack: () => void; onSettings: () => void; recording: boolean; onRecordingChange: () => void; focusRequest: number; onFeatures?:()=>void}) {
+export default function FileSearchView({onBack, onSettings, recording, onRecordingChange, focusRequest, onFeatures, windowVisible}: {onBack: () => void; onSettings: () => void; recording: boolean; onRecordingChange: () => void; focusRequest: number; onFeatures?:()=>void; windowVisible: boolean}) {
   const [query, setQuery] = useState(''); const [debounced, setDebounced] = useState('');
   const [searchTick, setSearchTick] = useState(0);
   const [rootPath, setRootPath] = useState<string | null>(null); const [category, setCategory] = useState<FileCategory>('all');
@@ -93,6 +103,14 @@ export default function FileSearchView({onBack, onSettings, recording, onRecordi
   const [scrollTop, setScrollTop] = useState(0); const [viewportHeight, setViewportHeight] = useState(380);
   const alive = useRef(true); const expected = useRef(0); const optionsRef = useRef(options);
   const cache = useRef(new Map<string, {page: FileSearchPage; time: number}>());
+  const lastApplied = useRef<{key: string; time: number} | null>(null);
+  useEffect(() => {
+    if (windowVisible) return;
+    expected.current = ++requestSerial;
+    void cancelFileSearch().catch(() => {});
+    const timer = window.setTimeout(() => cache.current.clear(), 30000);
+    return () => window.clearTimeout(timer);
+  }, [windowVisible]);
   const saving = useRef(Promise.resolve()); const list = useRef<HTMLDivElement>(null);
   const grid = useRef<HTMLElement>(null);
   const [previewRatio, setPreviewRatio] = useState(0.52);
@@ -128,21 +146,24 @@ export default function FileSearchView({onBack, onSettings, recording, onRecordi
     catch(e) {if (alive.current) setMessage(getErrorMessage(e, '连接失败'));}
   }
   useEffect(() => {
-    if (!starting && engine?.state !== 'loading') return;
+    if (!windowVisible || (!starting && engine?.state !== 'loading')) return;
     const timer = window.setInterval(() => void refreshEngine(), 2000); const stop = window.setTimeout(() => {setStarting(false); window.clearInterval(timer);}, 30000);
     return () => {window.clearInterval(timer); window.clearTimeout(stop);};
-  }, [starting, engine?.state]);
+  }, [starting, engine?.state, windowVisible]);
   useEffect(() => {
-    if (!initialized || engine?.state !== 'ready') return;
-    let ignore = false; const id = ++requestSerial; expected.current = id;
-    setLoading(true); setPage(null); setSelected(null); setMenu(null); setMessage('正在搜索…');
+    if (!windowVisible || !initialized || engine?.state !== 'ready') {setLoading(false); return;}
     const key = JSON.stringify([debounced, rootPath, category, options.sort, offset, revision]);
+    const preserve = lastApplied.current?.key === key;
+    if (preserve && page && Date.now() - lastApplied.current!.time < 300000) return;
+    let ignore = false; const id = ++requestSerial; expected.current = id;
+    setLoading(true); if (!preserve) {setPage(null); setSelected(null);} setMenu(null); setMessage('正在搜索…');
     const existing = cache.current.get(key);
     const apply = (value: FileSearchPage) => {
       if (ignore || !currentFileResponse(expected.current, value)) return;
-      setPage(value); setSelected(value.items[0] ?? null); setLoading(false); setJump(String(Math.floor(offset / 50) + 1));
+      lastApplied.current = {key, time: Date.now()};
+      setPage(value); setSelected((preserve && value.items.find(item => item.fullPath === selected?.fullPath)) || value.items[0] || null); setLoading(false); setJump(String(Math.floor(offset / 50) + 1));
       setMessage(value.total ? `${value.elapsedMs} ms · Everything 索引搜索` : '没有符合条件的文件');
-      if (list.current) list.current.scrollTop = 0; setScrollTop(0);
+      if (!preserve) {if (list.current) list.current.scrollTop = 0; setScrollTop(0);}
     };
     if (existing && Date.now() - existing.time < 60000) apply({...existing.page, requestId: id});
     else void searchFiles({requestId: id, query: debounced, rootPath, category, sort: options.sort, offset, limit: 50}).then(value => {
@@ -151,7 +172,7 @@ export default function FileSearchView({onBack, onSettings, recording, onRecordi
       apply(value);
     }).catch(e => {if (!ignore && expected.current === id) {setLoading(false); if (!String(e).includes('SEARCH_SUPERSEDED')) setMessage(getErrorMessage(e, '搜索失败'));}});
     return () => {ignore = true;};
-  }, [initialized, engine?.state, debounced, searchTick, rootPath, category, options.sort, offset, revision]);
+  }, [initialized, engine?.state, debounced, searchTick, rootPath, category, options.sort, offset, revision, windowVisible]);
   function changeQuery(value: string) {expected.current = ++requestSerial; setQuery(value); setOffset(0); setPage(null); setSelected(null); void cancelFileSearch().catch(() => {});}
   function changeRoot(value: string | null) {setRootPath(value); setOffset(0); if (value) save({...optionsRef.current, recent_dirs: rememberDirectory(optionsRef.current.recent_dirs, value)});}
   async function chooseRoot() {try {const value = await selectDirectory(); if (value && alive.current) changeRoot(value);} catch(e) {setMessage(getErrorMessage(e, '目录选择失败'));}}
@@ -159,7 +180,7 @@ export default function FileSearchView({onBack, onSettings, recording, onRecordi
   async function startEngine() {try {setStarting(true); setMessage('正在启动 Everything…'); await startFileSearchEngine(); await refreshEngine();} catch(e) {setStarting(false); setMessage(getErrorMessage(e, '启动失败'));}}
   async function operate(file: FileResult, operation: 'open' | 'reveal' | 'copy') {setMenu(null); try {if (operation === 'copy') {await copyFileSearchPath(file.token); setMessage('完整路径已复制');} else await openFileSearchResult(file.token, operation);} catch(e) {setMessage(getErrorMessage(e, '文件操作失败'));}}
   function keyboard(event: KeyboardEvent<HTMLElement>) {
-    if (event.key === 'Escape') {event.preventDefault(); if (menu) setMenu(null); else if (query) changeQuery(''); else if (isTauri()) void getCurrentWindow().hide().catch(() => {}); return;}
+    if (event.key === 'Escape') {event.preventDefault(); if (menu) setMenu(null); else if (query) changeQuery(''); else if (isTauri()) void hideMainWindow().catch(() => {}); return;}
     const tag = (event.target as HTMLElement).tagName;
     if ((event.target as HTMLElement).closest('details, [role="separator"]')) return;
     if (tag === 'BUTTON' && !(event.target as HTMLElement).classList.contains('file-result')) return;
@@ -190,7 +211,7 @@ export default function FileSearchView({onBack, onSettings, recording, onRecordi
             onPointerMove={event => {if (!event.currentTarget.hasPointerCapture(event.pointerId) || !grid.current) return; const rect = grid.current.getBoundingClientRect(); const categoryWidth = grid.current.querySelector('nav')?.getBoundingClientRect().width ?? 98; setPreviewRatio(Math.max(0.3, Math.min(0.7, (rect.right - event.clientX) / Math.max(1, rect.width - categoryWidth - 6))));}}
             onPointerUp={event => {if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); setDividing(false);}}
             onLostPointerCapture={() => setDividing(false)}
-            onKeyDown={event => {if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); setPreviewRatio(value => event.key === 'Home' ? 0.3 : event.key === 'End' ? 0.7 : Math.max(0.3, Math.min(0.7, value + (event.key === 'ArrowLeft' ? 0.05 : -0.05))));}} /><PreviewPane key={selected?.token ?? 'empty'} file={selected} enabled report={setMessage} /></>}</section>
+            onKeyDown={event => {if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); setPreviewRatio(value => event.key === 'Home' ? 0.3 : event.key === 'End' ? 0.7 : Math.max(0.3, Math.min(0.7, value + (event.key === 'ArrowLeft' ? 0.05 : -0.05))));}} /><PreviewPane key={selected?.token ?? 'empty'} file={selected} enabled windowVisible={windowVisible} report={setMessage} /></>}</section>
       <footer className="file-search-footer">
         <label><input type="checkbox" checked={options.preview_enabled} onChange={e => save({...optionsRef.current, preview_enabled: e.target.checked})} />文件预览</label><span>共 {(page?.total ?? 0).toLocaleString()} 条</span>
         <div className="file-pagination"><button disabled={loading || offset === 0} onClick={() => setOffset(o => Math.max(0, o - 50))}>上一页</button><input type="number" min={1} max={Math.max(1, Math.ceil((page?.total ?? 0) / 50))} aria-label="结果页码" value={jump} onChange={e => setJump(e.target.value)} onKeyDown={e => {if (e.key === 'Enter') {e.stopPropagation(); setOffset(filePageOffset(jump, page?.total ?? 0));}}} onBlur={() => setOffset(filePageOffset(jump, page?.total ?? 0))} /><span>/ {Math.max(1, Math.ceil((page?.total ?? 0) / 50))}</span><button disabled={loading || page?.nextOffset == null} onClick={() => setOffset(page!.nextOffset!)}>下一页</button></div>

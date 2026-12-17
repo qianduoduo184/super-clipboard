@@ -3,6 +3,18 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_updater::UpdaterExt;
 
+#[tauri::command]
+pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
+    let window = app.get_webview_window("main").ok_or("主窗口不可用")?;
+    crate::system::window_lifecycle::hide(&window).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub fn show_main_window(app: AppHandle) -> Result<(), String> {
+    let window = app.get_webview_window("main").ok_or("主窗口不可用")?;
+    crate::system::window_lifecycle::show(&window).map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -86,11 +98,11 @@ fn validate_everything_executable(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn copy_image_blob_with<T>(
+fn copy_image_blob_with<D, T>(
     image_store: &crate::blobs::store::ImageBlobStore,
     content_path: &Path,
-    read_dib: impl FnOnce(&Path) -> anyhow::Result<Vec<u8>>,
-    write_clipboard: impl FnOnce(&[u8]) -> anyhow::Result<T>,
+    read_dib: impl FnOnce(&Path) -> anyhow::Result<D>,
+    write_clipboard: impl FnOnce(D) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     image_store.with_read(|blob_dir| {
         let blob_path = content_path
@@ -101,7 +113,7 @@ fn copy_image_blob_with<T>(
             "blob path outside allowed directory"
         );
         let dib = read_dib(&blob_path)?;
-        write_clipboard(&dib)
+        write_clipboard(dib)
     })
 }
 
@@ -342,8 +354,8 @@ fn copy_item_inner(
         copy_image_blob_with(
             &state.image_store,
             Path::new(&content_path),
-            crate::blobs::read_dib_from_bmp_file,
-            |dib| crate::clipboard::win::write_dib_to_clipboard(dib),
+            crate::clipboard::win::read_bmp_clipboard_allocation,
+            crate::clipboard::win::write_image_allocation,
         )
         .map_err(|error| error.to_string())?;
         #[cfg(not(target_os = "windows"))]

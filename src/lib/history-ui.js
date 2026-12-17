@@ -60,6 +60,22 @@ export function mergeHistoryPage(current, incoming) {
   return current.concat(incoming.filter((item) => !seen.has(item.id)));
 }
 
+// Evict complete pages so their starting cursors can reload them in either
+// direction. Keep one page even when an unusually large metadata field exceeds
+// the byte budget; search summaries have a separate content limit.
+export function boundHistoryPages(pages, direction = 'next', maxItems = 500, maxBytes = 2 * 1024 * 1024) {
+  const kept = [...pages], removed = [];
+  const sizes = pages.map(page => ({items: page.items.length, bytes: JSON.stringify(page.items).length * 2}));
+  let count = sizes.reduce((sum, size) => sum + size.items, 0);
+  let bytes = sizes.reduce((sum, size) => sum + size.bytes, 0);
+  while (kept.length > 1 && (count > maxItems || bytes > maxBytes)) {
+    const page = direction === 'next' ? kept.shift() : kept.pop();
+    const size = direction === 'next' ? sizes.shift() : sizes.pop();
+    removed.push(page); count -= size.items; bytes -= size.bytes;
+  }
+  return {pages: kept, removed};
+}
+
 export function shouldLoadNextHistoryPage({
   scrollTop,
   clientHeight,

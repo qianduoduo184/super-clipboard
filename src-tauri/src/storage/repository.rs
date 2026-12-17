@@ -658,6 +658,17 @@ mod tests {
     }
 
     #[test]
+    fn bounded_summary_preserves_full_content_and_search_beyond_the_label() {
+        let repository = open_test_repository();
+        let content = format!("{} trailing_keyword", "中😀".repeat(600));
+        let item = repository.insert_or_touch(text_draft(&content)).unwrap();
+        let summaries = repository.search("trailing_keyword".into(), SearchFilters {item_type: None, favorites_only: false}, 10, None).unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].preview.chars().count(), 512);
+        assert_eq!(repository.get_item(&item.id).unwrap().unwrap().content.as_deref(), Some(content.as_str()));
+    }
+
+    #[test]
     fn lightweight_summary_derives_only_image_thumbnail_path() {
         let repository = open_test_repository();
         let image = repository
@@ -1931,7 +1942,7 @@ impl ClipboardRepository {
     ) -> anyhow::Result<ClipboardSearchPage> {
         let (query, extra_sql, extra_params) = crate::productivity::search::clauses(&query)?;
         let mut sql = String::from(
-            "SELECT id, hash, item_type, content_path, preview, source_app, favorite, pinned, size_bytes, created_at, updated_at,
+            "SELECT id, hash, item_type, content_path, substr(preview,1,512), source_app, favorite, pinned, size_bytes, created_at, updated_at,
                     COALESCE(sort_rank, updated_at) AS effective_rank,
                     (SELECT json_group_array(json_object('id',t.id,'name',t.name,'color',t.color,'sensitive',json(CASE t.sensitive WHEN 1 THEN 'true' ELSE 'false' END))) FROM item_tags mt JOIN tags t ON mt.tag_id=t.id WHERE mt.item_id=clipboard_items.id),
                     COALESCE((SELECT substr(note,1,120) FROM item_metadata WHERE item_id=clipboard_items.id),''),

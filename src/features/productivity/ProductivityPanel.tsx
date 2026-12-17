@@ -10,10 +10,11 @@ import {getErrorMessage} from '../../lib/settings-model';
 import * as api from '../history/api';
 import {defaultOptions,type FeatureDashboard,type ProductivitySettings,type SyncRequest,type VaultEntry} from './types';
 import type {ViewClipboardItem} from '../../lib/clipboard-adapter';
+import {hideMainWindow, showMainWindow} from '../../lib/main-window';
 
 const emptyDashboard:FeatureDashboard={tags:[],metadata:null,queue:{ids:[],completed:0,busy:false,cancelled:false,error:null},security:{configured:false,unlocked:false},options:defaultOptions};
 function Tip({text}:{text:string}) {return <SettingsTip label="功能" text={text}/>;}
-export default function ProductivityPanel({item,ids,onClose,onChanged,onQuery,onOptions}:{item:ViewClipboardItem|null;ids:string[];onClose:()=>void;onChanged:()=>void;onQuery:(query:string)=>void;onOptions:(options:ProductivitySettings)=>void}) {
+export default function ProductivityPanel({item,ids,onClose,onChanged,onQuery,onOptions,windowVisible}:{item:ViewClipboardItem|null;ids:string[];onClose:()=>void;onChanged:()=>void;onQuery:(query:string)=>void;onOptions:(options:ProductivitySettings)=>void;windowVisible:boolean}) {
   const [tab,setTab]=useState('item');const [dashboard,setDashboard]=useState(emptyDashboard);const [options,setOptions]=useState(defaultOptions);
   const panelRef=useRef<HTMLElement>(null);
   useEffect(()=>{panelRef.current?.querySelector<HTMLButtonElement>('button')?.focus();},[]);
@@ -33,15 +34,15 @@ export default function ProductivityPanel({item,ids,onClose,onChanged,onQuery,on
   useEffect(()=>{void refresh().catch(e=>setStatus(getErrorMessage(e,'加载失败')));},[item?.id]);
   useEffect(()=>{if (!isTauri()) return;let disposed=false;let unlisten:(()=>void)|undefined;
     void listen('security-locked',()=>{setVault([]);setVaultText('');setPass('');setDashboard(d=>({...d,security:{...d.security,unlocked:false}}));}).then(fn=>{if(disposed) fn();else unlisten=fn;});
-    const timer=window.setInterval(()=>{void api.getFeatureDashboard(item?.id??null).then(d=>{setDashboard(current=>({...current,queue:d.queue,security:d.security}));if (!d.security.unlocked) {setVault([]);setVaultText('');}}).catch(()=>{});},15000);
+    const timer=windowVisible?window.setInterval(()=>{void api.getFeatureDashboard(item?.id??null).then(d=>{if(disposed)return;setDashboard(current=>({...current,queue:d.queue,security:d.security}));if (!d.security.unlocked) {setVault([]);setVaultText('');}}).catch(()=>{});},15000):undefined;
     return()=>{disposed=true;unlisten?.();window.clearInterval(timer);};
-  },[item?.id]);
+  },[item?.id,windowVisible]);
   async function run(task:()=>Promise<unknown>,message='已完成',reload=true) {
     if (busy) return;setBusy(true);setStatus('正在处理…');
     try {await task();setStatus(message);onChanged();if(reload) await refresh();}catch(e){setStatus(getErrorMessage(e,'操作失败'));}finally{setBusy(false);}
   }
   async function saveOptions() {await run(async()=>{const current=await api.getSettings();await api.updateSettings({...current,productivity:options});applyProductivityOptions(options);onOptions(options);},'设置已保存');}
-  async function nextQueue() {await run(async()=>{await getCurrentWindow().hide();const q=await api.pasteQueueNext();setDashboard(d=>({...d,queue:q}));if(q.error) {await getCurrentWindow().show();await getCurrentWindow().setFocus();throw new Error(q.error);}},'已粘贴队列当前项',false);}
+  async function nextQueue() {await run(async()=>{await hideMainWindow();const q=await api.pasteQueueNext();setDashboard(d=>({...d,queue:q}));if(q.error) {await showMainWindow();await getCurrentWindow().setFocus();throw new Error(q.error);}},'已粘贴队列当前项',false);}
   const meta=dashboard.metadata;const actions=contentActions(text);
   return <div className="feature-backdrop" onKeyDown={e=>{if(e.key==='Escape'){e.stopPropagation();onClose();}}}>
     <section ref={panelRef} className="feature-panel" role="dialog" aria-modal="true" aria-label="效率与隐私" onKeyDown={e=>{if(e.key==='Tab'){const nodes=Array.from(panelRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),textarea,select,[tabindex="0"]')??[]);const first=nodes[0],last=nodes[nodes.length-1];if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}}}>

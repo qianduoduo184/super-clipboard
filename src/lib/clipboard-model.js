@@ -33,7 +33,15 @@ export function filterItems(items, { type, query }) {
 export function normalizePreview(value, maxLength = 120) {
   // Collapse all whitespace (including \n, \r, \t) into single spaces for single-line display
   // The original multi-line content is preserved in storage and restored on paste
-  const singleLine = value.replace(/\s+/g, ' ').trim();
+  let singleLine = '', pendingSpace = false;
+  // Scan only enough content for the list label instead of normalizing a whole
+  // imported legacy preview (which can contain megabytes of text).
+  for (const character of value) {
+    if (/\s/.test(character)) {pendingSpace = singleLine.length > 0; continue;}
+    if (pendingSpace) singleLine += ' ';
+    singleLine += character; pendingSpace = false;
+    if (singleLine.length > maxLength) break;
+  }
   if (singleLine.length <= maxLength) {
     return singleLine;
   }

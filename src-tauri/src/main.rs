@@ -210,7 +210,7 @@ fn main() {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         diagnostics::info("window: close requested, hiding to tray");
                         api.prevent_close();
-                        let _ = window_for_close.hide();
+                        let _ = system::window_lifecycle::hide(&window_for_close);
                         if handle.try_state::<AppState>().is_some_and(|s|s.settings.lock().is_ok_and(|s|s.productivity.launch_position=="edge")) {let handle=handle.clone();std::thread::spawn(move || {let _=productivity::native::show_dock(&handle);});}
                     }
                 });
@@ -368,6 +368,8 @@ fn main() {
             commands::sync_now,
             commands::create_lan_offer,
             commands::reclaim_resources,
+            commands::hide_main_window,
+            commands::show_main_window,
             commands::open_content_url,
             commands::show_edge_dock,
             commands::export_portable,

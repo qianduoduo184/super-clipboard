@@ -4087,6 +4087,7 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
+ "webview2-com",
  "windows",
  "windows-sys 0.61.2",
  "zeroize",

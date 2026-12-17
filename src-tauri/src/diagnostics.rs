@@ -100,28 +100,33 @@ impl BufferedLogger {
         let dropped = Arc::new(AtomicU64::new(0));
         let worker_dropped = dropped.clone();
         let worker = std::thread::Builder::new().name("diagnostic-log".into()).spawn(move || {
-            let mut last_flush = Instant::now();
+            let mut flush_deadline: Option<Instant> = None;
             loop {
-                let command = receiver.recv_timeout(Duration::from_millis(100).saturating_sub(last_flush.elapsed()));
+                let command = match flush_deadline {
+                    Some(deadline) => receiver.recv_timeout(deadline.saturating_duration_since(Instant::now())),
+                    None => receiver.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+                };
                 let lost = worker_dropped.swap(0, Ordering::Relaxed);
                 if lost > 0 {
                     let _ = writer.write_line(format!("{} [WARN] diagnostics: dropped {lost} INFO messages while log queue was full\n", Utc::now().to_rfc3339()).as_bytes());
+                    flush_deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(100));
                 }
                 match command {
                     Ok(LogCommand::Line(line, important)) => {
                         if let Err(error) = writer.write_line(line.as_bytes()) { eprintln!("diagnostics: {error}\n{line}"); }
-                        if important { let _ = writer.flush(); }
+                        if important { let _ = writer.flush(); flush_deadline = None; }
+                        else {flush_deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(100));}
                     }
                     Ok(LogCommand::Flush(reply)) => {
                         if writer.flush().is_ok() { let _ = reply.send(()); }
-                        last_flush = Instant::now();
+                        flush_deadline = None;
                     }
                     Err(mpsc::RecvTimeoutError::Disconnected) => { let _ = writer.flush(); break; }
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
-                if last_flush.elapsed() >= Duration::from_millis(100) {
+                if flush_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                     if let Err(error) = writer.flush() { eprintln!("diagnostics: log flush failed: {error}"); }
-                    last_flush = Instant::now();
+                    flush_deadline = None;
                 }
             }
         })?;

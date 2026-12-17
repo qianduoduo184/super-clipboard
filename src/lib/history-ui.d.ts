@@ -22,6 +22,7 @@ export function moveSelection(
 ): string | undefined;
 
 export function mergeHistoryPage<T extends { id: string }>(current: T[], incoming: T[]): T[];
+export function boundHistoryPages<T extends {items: unknown[]}>(pages: T[], direction?: 'next' | 'previous', maxItems?: number, maxBytes?: number): {pages: T[]; removed: T[]};
 
 export type NextHistoryPageInput = {
   scrollTop: number;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdir, readFile} from 'node:fs/promises';
 import {extname, resolve, sep} from 'node:path';
+import {deflateSync} from 'node:zlib';
 import {chromium} from 'playwright';
 import {createDefaultSettings} from '../src/lib/settings-model.js';
 
@@ -33,7 +34,27 @@ function pdfFixture() {
   return Buffer.from(pdf);
 }
 const pdf = pdfFixture();
-const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="200"><rect width="1200" height="200" fill="#2f6fed"/><text x="30" y="100" fill="white" font-size="36">Long screenshot preview fixture</text></svg>';
+function pngFixture() {
+  const crc = buffer => {
+    let value = 0xffffffff;
+    for (const byte of buffer) {
+      value ^= byte;
+      for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0);
+    }
+    return (value ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (name, data) => {
+    const body = Buffer.concat([Buffer.from(name), data]);
+    const header = Buffer.alloc(4), checksum = Buffer.alloc(4);
+    header.writeUInt32BE(data.length); checksum.writeUInt32BE(crc(body));
+    return Buffer.concat([header, body, checksum]);
+  };
+  const header = Buffer.alloc(13); header.writeUInt32BE(1200); header.writeUInt32BE(200, 4); header[8] = 8; header[9] = 6;
+  const pixels = Buffer.alloc((1200 * 4 + 1) * 200);
+  for (let y = 0; y < 200; y++) for (let x = 0; x < 1200; x++) {const offset = y * 4801 + 1 + x * 4; pixels[offset] = 47; pixels[offset + 1] = 111; pixels[offset + 2] = 237; pixels[offset + 3] = 255;}
+  return Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), chunk('IHDR', header), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))]);
+}
+const image = pngFixture();
 const dist = resolve('dist');
 const mime = {'.html': 'text/html', '.js': 'application/javascript', '.mjs': 'application/javascript', '.css': 'text/css', '.bcmap': 'application/octet-stream', '.pfb': 'application/octet-stream', '.ttf': 'font/ttf', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon'};
 const server = createServer(async (request, response) => {
@@ -59,7 +80,7 @@ try {
     const page = await context.newPage();
     page.setDefaultTimeout(7000);
     const errors = []; page.on('pageerror', error => errors.push(error.message));
-    await page.route('**/__ui_media/**', route => route.fulfill(route.request().url().endsWith('/pdf') ? {contentType: 'application/pdf', body: pdf} : {contentType: 'image/svg+xml', body: svg}));
+    await page.route('**/__ui_media/**', route => route.fulfill(route.request().url().endsWith('/pdf') ? {contentType: 'application/pdf', body: pdf} : {contentType: 'image/png', body: image}));
     await page.addInitScript(({defaults, version}) => {
       window.isTauri = true;
       const records = [
@@ -68,7 +89,7 @@ try {
         {id: 'text-2', hash: 'text-2', item_type: 'text', preview: '第二条文本记录', content: '第二条文本记录的完整内容', source_app: 'Notepad.exe', size_bytes: 40},
       ].map(item => ({favorite: false, pinned: false, created_at: Date.now() * 1000, updated_at: Date.now() * 1000, ...item}));
       const state = window.__uiFixture = {settings: structuredClone(defaults), failSave: false, partialSave: false, delaySave: 0, failFileSettings: false, selectedEverythingPath: 'D:\\Portable Tools\\Everything\\Everything.exe', calls: [], files: new Map(), listeners: {}};
-      state.emit = event => {const listener = state.listeners[event]; if (!listener) throw new Error(`No listener for ${event}`); window[`_${listener.handler}`]({event, id: listener.id, payload: null});};
+      state.emit = (event, payload = null) => {const listener = state.listeners[event]; if (!listener) throw new Error(`No listener for ${event}`); window[`_${listener.handler}`]({event, id: listener.id, payload});};
       state.visible = true;
       state.tags=[];state.notes={};state.queue={ids:[],completed:0,busy:false,cancelled:false,error:null};state.security={configured:false,unlocked:false};
       state.vault=[{id:'vault-1',title:'保险箱回归记录',content:'vault secret fixture'}];state.vaultCopies=[];state.browserClipboardWrites=[];state.lockVaultOnCopy=false;
@@ -81,6 +102,7 @@ try {
         async invoke(command, args = {}) {
           state.calls.push({command, args});
           if (command === 'plugin:window|is_visible') return state.visible;
+          if (command === 'hide_main_window' || command === 'show_main_window') return;
           if (command === 'set_shortcut_capture') { state.captureTarget = args.target; return; }
           if (command === 'get_settings') return structuredClone(state.settings);
           if (command === 'get_feature_dashboard') return {tags:state.tags,metadata:args.id?{item_id:args.id,note:state.notes[args.id]??'',tags:state.tags,ocr:'',encrypted:false,modified_at:0}:null,queue:state.queue,security:state.security,options:state.settings.productivity};
@@ -123,8 +145,20 @@ try {
           }
           if (command === 'plugin:app|version') return version;
           if (command === 'get_clipboard_status') return {blocked: false, message: '', required_additional: 0, revision: 0};
-          if (command === 'search_items') return {items: records.filter(item => !args.query || item.preview.includes(args.query)), next_cursor: null};
-          if (command === 'get_item_detail') return records.find(item => item.id === args.id) ?? null;
+          if (command === 'search_items') {
+            if (args.query === '缓存回归') {
+              const start = args.cursor ? Number(args.cursor.id.slice(6)) + 1 : 0;
+              const items = Array.from({length: Math.min(50, 650 - start)}, (_, row) => ({...records[0], id: `cache-${start + row}`, hash: `cache-${start + row}`, item_type: 'text', preview: `缓存回归 ${start + row}`, content: null}));
+              const end = start + items.length;
+              return {items, next_cursor: end < 650 ? {id: `cache-${end - 1}`, pinned: false, effective_rank: end, updated_at: end} : null};
+            }
+            if (args.query === '长文回归') return {items: [{...records[0], id: 'long-text', hash: 'long-text', item_type: 'text', preview: '长文回归', content: null}], next_cursor: null};
+            return {items: records.filter(item => !args.query || item.preview.includes(args.query)), next_cursor: null};
+          }
+          if (command === 'get_item_detail') {
+            if (args.id === 'long-text') return {...records[0], id: 'long-text', hash: 'long-text', item_type: 'text', preview: '长文回归', content: '长文本内容 😀\n'.repeat(16000)};
+            return records.find(item => item.id === args.id) ?? null;
+          }
           if (command === 'delete_item') {const index = records.findIndex(item => item.id === args.id); if (index >= 0) records.splice(index, 1); return;}
           if (command === 'select_directory') return 'C:\\UI Test';
           if (command === 'get_file_search_status') return {state: 'ready', exePath: state.settings.file_search.everything_path || 'C:\\Everything.exe', version: '1.4.1', indexReady: true, fastSorts: ['modified_desc', 'modified_asc', 'name_asc', 'name_desc', 'size_desc', 'path_asc'], message: '已连接 Everything'};
@@ -203,7 +237,7 @@ try {
     await page.getByRole('button',{name:'预览记录：第一条文本记录',exact:true}).click();
     await search.press('Shift+Enter');
     assert.equal(await page.evaluate(()=>window.__uiFixture.calls.findLast(c=>c.command==='paste_item').args.plainText),true);
-    await page.evaluate(()=>{window.__uiFixture.calls=window.__uiFixture.calls.filter(c=>!['paste_item','plugin:window|hide'].includes(c.command));});
+    await page.evaluate(()=>{window.__uiFixture.calls=window.__uiFixture.calls.filter(c=>!['paste_item','hide_main_window'].includes(c.command));});
     await page.getByRole('button',{name:'打开效率与隐私',exact:true}).click();
     const features=page.getByRole('dialog',{name:'效率与隐私'});await features.waitFor();
     await features.getByRole('textbox',{name:'标签名称',exact:true}).fill('工作');
@@ -259,7 +293,9 @@ try {
     await page.getByRole('button', {name: '预览记录：长条截图', exact: true}).click();
     await page.getByRole('img', {name: '长条截图', exact: true}).waitFor();
     await assertHistoryTextAlignment();
-    await page.waitForFunction(() => {const image = document.querySelector('.image-media-scroll img'); const scroll = document.querySelector('.image-media-scroll'); return image?.naturalWidth === 1200 && image.clientWidth === scroll.clientWidth;});
+    await page.waitForFunction(() => {const image = document.querySelector('.image-media-scroll canvas'); const scroll = document.querySelector('.image-media-scroll'); return image?.dataset.ready === 'true' && image.clientWidth === scroll.clientWidth;});
+    assert.ok(await page.locator('.image-media-scroll canvas').evaluate(canvas => canvas.width * canvas.height <= 4_000_000));
+    assert.equal(await page.locator('.image-media-scroll img').count(), 0);
     await page.getByRole('combobox', {name: '图片缩放'}).selectOption('actual');
     await page.waitForFunction(() => document.querySelector('.image-media-scroll img')?.clientWidth === 1200);
     await page.locator('.image-media-scroll').evaluate(element => {element.scrollLeft = 100;});
@@ -270,7 +306,7 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '关闭放大预览');
     await page.keyboard.press('Escape'); await dialog.waitFor({state: 'detached'});
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '放大查看');
-    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'plugin:window|hide').length), 0);
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'hide_main_window').length), 0);
     assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'paste_item').length), 0);
     await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).click();
     assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'paste_item').length), 1);
@@ -303,6 +339,38 @@ try {
     await actions.getByRole('button', {name: '删除当前记录', exact: true}).click();
     await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor({state: 'detached'});
     console.log(`PASS ${profile.name}: clipboard selection, focus, image preview and one-click paste`);
+
+    await search.fill('长文回归');
+    await page.getByRole('button', {name: '下一段', exact: true}).waitFor();
+    assert.ok((await page.locator('.detail-content').textContent()).length <= 16385);
+    await page.getByRole('button', {name: '下一段', exact: true}).click();
+    assert.ok((await page.locator('.detail-content').textContent()).length <= 16385);
+    await page.getByRole('button', {name: '仅复制', exact: true}).click();
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.findLast(call => call.command === 'copy_item').args.id), 'long-text');
+    await page.evaluate(() => {window.__uiFixture.visible = false; window.__uiFixture.emit('main-window-visibility', false);});
+    await page.locator('.detail-content').waitFor({state: 'detached'});
+    assert.equal(await search.inputValue(), '长文回归');
+    await page.evaluate(() => {window.__uiFixture.visible = true; window.__uiFixture.emit('main-window-visibility', true);});
+    await page.getByRole('button', {name: '下一段', exact: true}).waitFor();
+    if (profile.name === 'default-light') {
+      await search.fill('缓存回归');
+      await page.getByRole('button', {name: '粘贴记录：缓存回归 0', exact: true}).waitFor();
+      for (let index = 0; index < 12; index++) {
+        const before = await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'search_items' && call.args.query === '缓存回归').length);
+        await page.locator('.history-list').evaluate(element => {element.scrollTop = element.scrollHeight;});
+        await page.waitForFunction(before => window.__uiFixture.calls.filter(call => call.command === 'search_items' && call.args.query === '缓存回归').length > before, before);
+        await page.waitForTimeout(60);
+      }
+      assert.ok(await page.locator('.history-spacer').evaluate(element => Number.parseFloat(element.style.height) <= 500 * 66));
+      for (let index = 0; index < 4; index++) {
+        await page.locator('.history-list').evaluate(element => {element.scrollTop = 0;});
+        await page.waitForTimeout(120);
+      }
+      await page.locator('.history-list').evaluate(element => {element.scrollTop = 0;});
+      await page.getByRole('button', {name: '粘贴记录：缓存回归 0', exact: true}).waitFor();
+    }
+    await search.fill('');
+    console.log(`PASS ${profile.name}: bounded long text, full-copy command and history cache reload`);
 
     await page.getByRole('button', {name: '文件搜索', exact: true}).click();
     const results = page.locator('.file-results'); await results.getByRole('option').first().waitFor();
@@ -337,6 +405,15 @@ try {
     assert.equal(await page.getByRole('button', {name: '文件搜索', exact: true}).getAttribute('aria-pressed'), 'true');
     assert.equal(await page.getByRole('button', {name: '剪贴板', exact: true}).getAttribute('aria-pressed'), 'false');
     await page.waitForFunction(() => document.querySelector('.file-pdf canvas')?.dataset.renderedPage === '1');
+    const fileSnapshot = await page.evaluate(() => ({selected: document.querySelector('.file-result.selected strong').textContent, scroll: document.querySelector('.file-results').scrollTop, calls: window.__uiFixture.calls.filter(call => ['get_file_preview', 'search_files'].includes(call.command)).length}));
+    await page.evaluate(() => {window.__uiFixture.visible = false; window.__uiFixture.emit('main-window-visibility', false);});
+    await page.locator('.file-pdf canvas').waitFor({state: 'detached'});
+    await page.waitForTimeout(200);
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => ['get_file_preview', 'search_files'].includes(call.command)).length), fileSnapshot.calls);
+    await page.evaluate(() => {window.__uiFixture.visible = true; window.__uiFixture.emit('main-window-visibility', true);});
+    await page.waitForFunction(() => document.querySelector('.file-pdf canvas')?.dataset.renderedPage === '1');
+    assert.equal(await page.locator('.file-result.selected strong').textContent(), fileSnapshot.selected);
+    assert.equal(await results.evaluate(element => element.scrollTop), fileSnapshot.scroll);
     assert.equal(await page.locator('.file-information').getAttribute('open'), null);
     await page.locator('.file-information summary').click();
     assert.ok((await page.locator('.file-preview-body').boundingBox()).height > (await page.locator('.file-detail').boundingBox()).height * 0.45);

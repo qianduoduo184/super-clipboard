@@ -1,4 +1,6 @@
 use std::ffi::c_void;
+use std::fs::File;
+use std::io::Read;
 use std::mem::{size_of, zeroed};
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -8,14 +10,14 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{CloseHandle, GlobalFree, HANDLE, HGLOBAL, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::DataExchange::{
     AddClipboardFormatListener, CloseClipboard, EmptyClipboard, GetClipboardData,
     GetClipboardOwner, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{
-    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
 };
 use windows_sys::Win32::System::Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT};
 use windows_sys::Win32::System::Threading::{
@@ -178,7 +180,7 @@ fn capture_text_formats(
         return Some(ClipboardItemDraft {
             item_type: ClipboardItemType::Html,
             size_bytes: html.len() as i64,
-            preview: crate::commands::html_to_plain_text(&html),
+            preview: crate::clipboard::types::text_summary(&crate::commands::html_to_plain_text(&html)),
             content: Some(html), content_path: None, content_hash: None, source_app,
         });
     }
@@ -186,7 +188,7 @@ fn capture_text_formats(
     Some(ClipboardItemDraft {
         item_type: ClipboardItemType::Text,
         size_bytes: text.len() as i64,
-        preview: text.split_whitespace().collect::<Vec<_>>().join(" "),
+        preview: crate::clipboard::types::text_summary(&text),
         content: Some(text), content_path: None, content_hash: None, source_app,
     })
 }
@@ -235,20 +237,8 @@ pub fn write_text_to_clipboard(text: &str) -> Result<()> {
         let mut wide: Vec<u16> = text.encode_utf16().collect();
         wide.push(0);
         let byte_len = wide.len() * std::mem::size_of::<u16>();
-        let handle = GlobalAlloc(GMEM_MOVEABLE, byte_len);
-        if handle == Default::default() {
-            return Err(anyhow!("allocate clipboard memory"));
-        }
-        let locked = GlobalLock(handle) as *mut u16;
-        if locked.is_null() {
-            return Err(anyhow!("lock clipboard allocation"));
-        }
-
-        std::ptr::copy_nonoverlapping(wide.as_ptr(), locked, wide.len());
-        GlobalUnlock(handle);
-        if SetClipboardData(CF_UNICODETEXT as u32, handle) == Default::default() {
-            return Err(anyhow!("set unicode text"));
-        }
+        let bytes = std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), byte_len);
+        set_clipboard_global(CF_UNICODETEXT as u32, bytes)?;
     }
     register_current_internal_sequence();
 
@@ -262,20 +252,7 @@ pub fn write_dib_to_clipboard(dib_bytes: &[u8]) -> Result<()> {
             return Err(anyhow!("empty clipboard"));
         }
 
-        let handle = GlobalAlloc(GMEM_MOVEABLE, dib_bytes.len());
-        if handle == Default::default() {
-            return Err(anyhow!("allocate clipboard image memory"));
-        }
-        let locked = GlobalLock(handle) as *mut u8;
-        if locked.is_null() {
-            return Err(anyhow!("lock clipboard image allocation"));
-        }
-
-        std::ptr::copy_nonoverlapping(dib_bytes.as_ptr(), locked, dib_bytes.len());
-        GlobalUnlock(handle);
-        if SetClipboardData(CF_DIB as u32, handle) == Default::default() {
-            return Err(anyhow!("set DIB image"));
-        }
+        set_clipboard_global(CF_DIB as u32, dib_bytes)?;
     }
     register_current_internal_sequence();
 
@@ -301,39 +278,28 @@ pub fn write_files_to_clipboard(file_paths: &[String]) -> Result<()> {
         }
         total_size += size_of::<u16>(); // final null terminator
 
-        let handle = GlobalAlloc(GMEM_MOVEABLE, total_size);
-        if handle == Default::default() {
-            return Err(anyhow!("allocate clipboard file memory"));
-        }
+        let mut allocation = GlobalClipboardAllocation::new(total_size)?;
+        allocation.with_buffer(|buffer| {
+            let locked = buffer.as_mut_ptr();
+            // Write DROPFILES structure
+            let dropfiles = locked as *mut DROPFILES;
+            (*dropfiles).pFiles = size_of::<DROPFILES>() as u32;
+            (*dropfiles).pt.x = 0;
+            (*dropfiles).pt.y = 0;
+            (*dropfiles).fNC = 0;
+            (*dropfiles).fWide = 1; // Unicode paths
 
-        let locked = GlobalLock(handle) as *mut u8;
-        if locked.is_null() {
-            return Err(anyhow!("lock clipboard file allocation"));
-        }
-
-        // Write DROPFILES structure
-        let dropfiles = locked as *mut DROPFILES;
-        (*dropfiles).pFiles = size_of::<DROPFILES>() as u32;
-        (*dropfiles).pt.x = 0;
-        (*dropfiles).pt.y = 0;
-        (*dropfiles).fNC = 0;
-        (*dropfiles).fWide = 1; // Unicode paths
-
-        // Write file paths
-        let mut offset = size_of::<DROPFILES>();
-        for wide_path in &wide_paths {
-            let dest = locked.add(offset) as *mut u16;
-            std::ptr::copy_nonoverlapping(wide_path.as_ptr(), dest, wide_path.len());
-            offset += wide_path.len() * size_of::<u16>();
-        }
-        // Write final null terminator
-        let final_null = locked.add(offset) as *mut u16;
-        *final_null = 0;
-
-        GlobalUnlock(handle);
-        if SetClipboardData(CF_HDROP as u32, handle) == Default::default() {
-            return Err(anyhow!("set file list"));
-        }
+            let mut offset = size_of::<DROPFILES>();
+            for wide_path in &wide_paths {
+                let dest = locked.add(offset) as *mut u16;
+                std::ptr::copy_nonoverlapping(wide_path.as_ptr(), dest, wide_path.len());
+                offset += wide_path.len() * size_of::<u16>();
+            }
+            // Write final null terminator
+            *(locked.add(offset) as *mut u16) = 0;
+            Ok(())
+        })?;
+        allocation.hand_off(CF_HDROP as u32)?;
     }
     register_current_internal_sequence();
 
@@ -385,20 +351,117 @@ fn register_current_internal_sequence() {
 /// clipboard for `format`. Must be called between `EmptyClipboard` and closing the
 /// clipboard (caller holds the `ClipboardGuard`).
 unsafe fn set_clipboard_global(format: u32, bytes: &[u8]) -> Result<()> {
-    let handle = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
-    if handle == Default::default() {
-        return Err(anyhow!("allocate clipboard memory"));
+    let mut allocation = GlobalClipboardAllocation::new(bytes.len())?;
+    allocation.with_buffer(|buffer| {buffer.copy_from_slice(bytes); Ok(())})?;
+    allocation.hand_off(format)
+}
+
+/// Owns the moveable allocation until SetClipboardData succeeds. Lock, read and
+/// transfer errors (and unwinding) all release memory that still belongs to us.
+pub(crate) struct GlobalClipboardAllocation {
+    handle: HGLOBAL,
+    length: usize,
+    locked: bool,
+}
+
+impl GlobalClipboardAllocation {
+    fn new(length: usize) -> Result<Self> {
+        anyhow::ensure!(length > 0, "empty clipboard allocation");
+        let handle = unsafe {GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, length)};
+        anyhow::ensure!(!handle.is_null(), "allocate clipboard memory");
+        Ok(Self {handle, length, locked: false})
     }
-    let locked = GlobalLock(handle) as *mut u8;
-    if locked.is_null() {
-        return Err(anyhow!("lock clipboard allocation"));
+
+    fn with_buffer<T>(&mut self, fill: impl FnOnce(&mut [u8]) -> Result<T>) -> Result<T> {
+        let pointer = unsafe {GlobalLock(self.handle)}.cast::<u8>();
+        anyhow::ensure!(!pointer.is_null(), "lock clipboard allocation");
+        self.locked = true;
+        let result = fill(unsafe {std::slice::from_raw_parts_mut(pointer, self.length)});
+        unsafe {GlobalUnlock(self.handle);}
+        self.locked = false;
+        result
     }
-    std::ptr::copy_nonoverlapping(bytes.as_ptr(), locked, bytes.len());
-    GlobalUnlock(handle);
-    if SetClipboardData(format, handle) == Default::default() {
-        return Err(anyhow!("set clipboard data"));
+
+    fn hand_off(mut self, format: u32) -> Result<()> {
+        let result = unsafe {SetClipboardData(format, self.handle)};
+        anyhow::ensure!(!result.is_null(), "set clipboard data");
+        self.handle = null_mut(); // The system owns it now.
+        Ok(())
     }
+}
+
+impl Drop for GlobalClipboardAllocation {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                if self.locked {GlobalUnlock(self.handle);}
+                GlobalFree(self.handle);
+            }
+        }
+    }
+}
+
+pub(crate) fn read_bmp_clipboard_allocation(path: &Path) -> Result<GlobalClipboardAllocation> {
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    crate::blobs::validate_bmp_file_header(&mut file, length)?;
+    let payload_len = usize::try_from(length - 14)?;
+    let mut allocation = GlobalClipboardAllocation::new(payload_len)?;
+    allocation.with_buffer(|buffer| {file.read_exact(buffer)?; Ok(())})?;
+    Ok(allocation)
+}
+
+pub(crate) fn write_image_allocation(allocation: GlobalClipboardAllocation) -> Result<()> {
+    let _guard = ClipboardGuard::open()?;
+    unsafe {anyhow::ensure!(EmptyClipboard() != 0, "empty clipboard");}
+    allocation.hand_off(CF_DIB as u32)?;
+    register_current_internal_sequence();
     Ok(())
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+
+    #[test]
+    fn failed_fill_unlocks_and_drop_releases_owned_memory() {
+        let mut allocation = GlobalClipboardAllocation::new(64).unwrap();
+        let handle = allocation.handle;
+        assert!(allocation.with_buffer::<()>(|_| Err(anyhow!("injected read failure"))).is_err());
+        assert!(!allocation.locked);
+        assert!(unsafe {GlobalSize(handle)} >= 64);
+        drop(allocation);
+        assert_eq!(unsafe {GlobalSize(handle)}, 0);
+    }
+
+    #[test]
+    fn failed_clipboard_transfer_releases_owned_memory() {
+        let allocation = GlobalClipboardAllocation::new(64).unwrap();
+        let handle = allocation.handle;
+        // This test never opens/empties the clipboard; the invalid transfer fails.
+        assert!(allocation.hand_off(0).is_err());
+        assert_eq!(unsafe {GlobalSize(handle)}, 0);
+    }
+
+    #[test]
+    fn streamed_bmp_payload_matches_the_existing_reader() {
+        let path = std::env::temp_dir().join(format!("clipboard-copy-{}.bmp", uuid::Uuid::new_v4()));
+        let mut bytes = vec![0_u8; 58];
+        bytes[..2].copy_from_slice(b"BM");
+        bytes[2..6].copy_from_slice(&58_u32.to_le_bytes());
+        bytes[10..14].copy_from_slice(&54_u32.to_le_bytes());
+        bytes[14..18].copy_from_slice(&40_u32.to_le_bytes());
+        bytes[54..].copy_from_slice(&[10,20,30,0]);
+        std::fs::write(&path, &bytes).unwrap();
+        let expected = crate::blobs::read_dib_from_bmp_file(&path).unwrap();
+        let mut allocation = read_bmp_clipboard_allocation(&path).unwrap();
+        allocation.with_buffer(|payload| {assert_eq!(payload, expected); Ok(())}).unwrap();
+        drop(allocation);
+        bytes[2..6].copy_from_slice(&57_u32.to_le_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        assert!(read_bmp_clipboard_allocation(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+    }
 }
 
 /// Wrap an HTML fragment in the `CF_HTML` envelope with the required byte offsets.

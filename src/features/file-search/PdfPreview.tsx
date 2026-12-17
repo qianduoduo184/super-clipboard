@@ -37,7 +37,7 @@ export default function PdfPreview({url}: {url: string}) {
     setDocument(null); setPage(1); setZoom('fit'); setError('');
     const task = getDocument({url, cMapUrl: '/pdfjs/cmaps/', cMapPacked: true, standardFontDataUrl: '/pdfjs/standard_fonts/', isEvalSupported: false});
     task.promise.then(pdf => {if (!ignore) setDocument(pdf);}).catch(e => {if (!ignore) setError(`PDF 无法预览：${String(e?.message ?? e)}`);});
-    return () => {ignore = true; void task.destroy();};
+    return () => {ignore = true; void task.destroy().catch(() => {});};
   }, [url]);
   useEffect(() => {
     if (!document || !canvas.current) return;
@@ -45,7 +45,7 @@ export default function PdfPreview({url}: {url: string}) {
     const target = canvas.current;
     target.dataset.renderedPage = '';
     document.getPage(page).then(pdfPage => {
-      if (ignore) return;
+      if (ignore) {pdfPage.cleanup(); return;}
       const natural = pdfPage.getViewport({scale: 1});
       const viewport = pdfPage.getViewport({scale: previewScale(zoom, width, natural.width)});
       const backing = pdfCanvasSize(viewport.width, viewport.height, deviceRatio);
@@ -54,9 +54,9 @@ export default function PdfPreview({url}: {url: string}) {
       const context = target.getContext('2d');
       if (!context) return;
       render = pdfPage.render({canvasContext: context, viewport, transform: [backing.ratio, 0, 0, backing.ratio, 0, 0]});
-      void render.promise.then(() => {if (!ignore) target.dataset.renderedPage = String(page);}).catch(e => {if (!ignore && e.name !== 'RenderingCancelledException') setError(String(e.message));});
+      void render.promise.then(() => {if (!ignore) target.dataset.renderedPage = String(page);}).catch(e => {if (!ignore && e.name !== 'RenderingCancelledException') setError(String(e.message));}).finally(() => pdfPage.cleanup());
     }).catch(e => {if (!ignore) setError(String(e.message));});
-    return () => {ignore = true; render?.cancel();};
+    return () => {ignore = true; render?.cancel(); target.width = 0; target.height = 0;};
   }, [document, page, zoom, width, deviceRatio, expanded]);
   const frame = <div className="file-pdf">
     <div className="file-preview-controls pdf-controls">

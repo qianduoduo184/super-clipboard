@@ -1,6 +1,22 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+pub fn text_summary(text: &str) -> String {
+    let mut summary = String::with_capacity(512);
+    let mut pending_space = false;
+    let mut count = 0;
+    for character in text.chars() {
+        if character.is_whitespace() {pending_space = !summary.is_empty(); continue;}
+        if pending_space {
+            if count == 512 {break;}
+            summary.push(' '); count += 1;
+        }
+        if count == 512 {break;}
+        summary.push(character); count += 1; pending_space = false;
+    }
+    summary
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ClipboardItemType {
@@ -41,6 +57,14 @@ impl ClipboardItemDraft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_summary_collapses_whitespace_and_bounds_unicode_content() {
+        assert_eq!(text_summary("  第一行\n\t第二行  "), "第一行 第二行");
+        let original = format!("{}尾部", "😀".repeat(600));
+        assert_eq!(text_summary(&original).chars().count(), 512);
+        assert!(original.ends_with("尾部"));
+    }
 
     #[test]
     fn stable_hash_is_same_for_same_content() {

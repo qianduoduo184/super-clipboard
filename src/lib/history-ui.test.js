@@ -92,6 +92,17 @@ test('mergeHistoryPage appends unseen records without duplicating refreshed ids'
   ]);
 });
 
+test('history cache evicts complete pages in both directions and retains reload cursors', () => {
+  const pages = Array.from({length: 12}, (_, index) => ({cursor: index ? `cursor-${index}` : null, items: Array.from({length: 50}, (_, row) => ({id: `${index}-${row}`, preview: 'summary'}))}));
+  const next = historyUi.boundHistoryPages(pages);
+  assert.equal(next.pages.length, 10);
+  assert.deepEqual(next.removed.map(page => page.cursor), [null, 'cursor-1']);
+  const previous = historyUi.boundHistoryPages([pages[1], ...next.pages], 'previous');
+  assert.equal(previous.pages[0].cursor, 'cursor-1');
+  assert.equal(previous.removed[0].cursor, 'cursor-11');
+  assert.deepEqual(historyUi.boundHistoryPages(pages, 'next', 500, 200).pages, [pages[11]]);
+});
+
 test('shouldLoadNextHistoryPage only loads an available page near the bottom', () => {
   const nearBottom = {
     scrollTop: 700,

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -27,6 +27,7 @@ import {
 } from './lib/clipboard-model';
 import {
   calculateVariableVirtualWindow,
+  boundHistoryPages,
   mergeHistoryPage,
   moveSelection,
   shouldLoadNextHistoryPage,
@@ -34,6 +35,8 @@ import {
 import { applyThemeMode, getErrorMessage, mergeSettings, shouldCheckForUpdatesToday, toLocalDateString } from './lib/settings-model';
 import SettingsView from './features/settings/SettingsView';
 import ImagePreview from './components/ImagePreview';
+import TextPreview from './components/TextPreview';
+import {hideMainWindow, showMainWindow} from './lib/main-window';
 import WorkspaceHeader from './components/WorkspaceHeader';
 import WorkspaceSearch from './components/WorkspaceSearch';
 import ProductivityPanel from './features/productivity/ProductivityPanel';
@@ -147,6 +150,7 @@ const seedItems: ClipboardItem[] = [
 const HISTORY_ITEM_HEIGHT = 66;
 const HISTORY_IMAGE_ITEM_HEIGHT = 80;
 const HISTORY_VIEWPORT_HEIGHT = 380;
+type CachedHistoryPage = {cursor: SearchCursor | null; nextCursor: SearchCursor | null; items: ClipboardItem[]};
 
 function formatTime(value: number) {
   const minutes = Math.max(1, Math.round((Date.now() - value) / 60000));
@@ -307,12 +311,12 @@ export default function App() {
     const activeDelimiter = delimiter === 'custom' ? customDelimiter : delimiter;
     if (backendAvailable) {
       try {
-        await getCurrentWindow().hide();
+        await hideMainWindow();
         await batchPasteItems(orderedSelectedIds, activeDelimiter);
         setStatusMessage(`已拼接粘贴 ${orderedSelectedIds.length} 项记录`);
         clearSelection();
       } catch (error) {
-        await getCurrentWindow().show();
+        await showMainWindow();
         await getCurrentWindow().setFocus();
         setStatusMessage(getErrorMessage(error, '批量粘贴失败'));
       }
@@ -337,6 +341,7 @@ export default function App() {
       }
     }
     setItems((current) => current.filter((item) => !selectedIds.has(item.id)));
+    if (selectedId && selectedIds.has(selectedId)) {retainedSelectedRef.current = null; setSelectedId(undefined);}
     clearSelection();
   }
 
@@ -361,6 +366,17 @@ export default function App() {
   const [previewPaneWidth, setPreviewPaneWidth] = useState(0.47);
   const [isResizing, setIsResizing] = useState(false);
   const historyListRef = useRef<HTMLDivElement | null>(null);
+  const historyPagesRef = useRef<CachedHistoryPage[]>([]);
+  const earlierHistoryCursorsRef = useRef<(SearchCursor | null)[]>([]);
+  const retainedSelectedRef = useRef<ClipboardItem | null>(null);
+  const pendingHistoryScrollRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const position = pendingHistoryScrollRef.current;
+    if (position === null || !historyListRef.current) return;
+    pendingHistoryScrollRef.current = null;
+    historyListRef.current.scrollTop = position;
+    setScrollTop(position);
+  }, [items]);
   const historyScrollFrameRef = useRef<number | null>(null);
   const [historyViewportHeight, setHistoryViewportHeight] = useState(HISTORY_VIEWPORT_HEIGHT);
   useEffect(() => {
@@ -512,13 +528,18 @@ export default function App() {
     };
   }, []);
 
-  // Window blur/hide handler: clear search and close window on blur
+  // Native visibility also covers Esc, paste, tray and the window close button.
   useEffect(() => {
     if (!isTauri()) return;
     let unlistenBlur: (() => void) | undefined;
+    let unlistenVisibility: (() => void) | undefined;
     let disposed = false;
     let visibilityRevision = 0;
     const currentWindow = getCurrentWindow();
+    void listen<boolean>('main-window-visibility', ({payload}) => {
+      ++visibilityRevision;
+      setWindowVisible(payload);
+    }).then(unlisten => {if (disposed) unlisten(); else unlistenVisibility = unlisten;}).catch(() => {});
     void currentWindow.isVisible().then(visible => {
       if (!disposed && visibilityRevision === 0) setWindowVisible(visible);
     }).catch(() => {});
@@ -528,11 +549,10 @@ export default function App() {
         const revision = ++visibilityRevision;
         if (focused) setWindowVisible(true);
         if (!focused && !featuresOpenRef.current && !settingsOpenRef.current && activeViewRef.current === 'clipboard') {
-          // Window lost focus (and not on the Settings screen, whose native file/
-          // folder dialogs also blur the window). Clear search and hide.
-          setQuery('');
           setWindowVisible(false);
-          void currentWindow.hide();
+          void hideMainWindow().catch(() => {
+            if (!disposed) void currentWindow.isVisible().then(setWindowVisible).catch(() => {});
+          });
         } else if (!focused) {
           void currentWindow.isVisible().then(visible => {
             if (!disposed && revision === visibilityRevision) setWindowVisible(visible);
@@ -549,6 +569,7 @@ export default function App() {
     return () => {
       disposed = true;
       unlistenBlur?.();
+      unlistenVisibility?.();
     };
   }, []);
 
@@ -570,6 +591,9 @@ export default function App() {
       .then((page) => {
         if (ignore || historyRequestGenerationRef.current !== generation) return;
         const nextItems = page.items;
+        historyPagesRef.current = [{cursor: null, nextCursor: page.nextCursor, items: nextItems}];
+        earlierHistoryCursorsRef.current = [];
+        retainedSelectedRef.current = null;
         lastHistoryQueryRef.current = queryKey;
         historyDirtyRef.current = historyEventRevisionRef.current !== eventRevision;
         setItems(nextItems);
@@ -612,8 +636,7 @@ export default function App() {
     try {
       const page = await searchItems(debouncedQuery, activeFilter, cursor);
       if (historyRequestGenerationRef.current !== generation) return;
-      setItems((current) => mergeHistoryPage(current, page.items));
-      setNextHistoryCursor(page.nextCursor);
+      applyHistoryPage({cursor, nextCursor: page.nextCursor, items: page.items}, 'next');
     } catch (error) {
       if (historyRequestGenerationRef.current === generation) {
         setStatusMessage(getErrorMessage(error, '加载更多历史记录失败'));
@@ -626,6 +649,36 @@ export default function App() {
     }
   }
 
+  function applyHistoryPage(page: CachedHistoryPage, direction: 'next' | 'previous') {
+    const currentById = new Map(items.map(item => [item.id, item]));
+    const currentPages = historyPagesRef.current.map(cached => ({...cached, items: cached.items.filter(item => currentById.has(item.id)).map(item => currentById.get(item.id)!)}));
+    const result = boundHistoryPages(direction === 'next' ? [...currentPages, page] : [page, ...currentPages], direction);
+    historyPagesRef.current = result.pages;
+    if (direction === 'next') earlierHistoryCursorsRef.current.push(...result.removed.map(removed => removed.cursor));
+    else earlierHistoryCursorsRef.current.pop();
+    const height = (rows: ClipboardItem[]) => rows.reduce((sum, row) => sum + (row.type === 'image' ? HISTORY_IMAGE_ITEM_HEIGHT : HISTORY_ITEM_HEIGHT), 0);
+    const delta = direction === 'next' ? -height(result.removed.flatMap(removed => removed.items)) : height(page.items);
+    pendingHistoryScrollRef.current = Math.max(0, (historyListRef.current?.scrollTop ?? scrollTop) + delta);
+    setItems(result.pages.reduce<ClipboardItem[]>((all, cached) => mergeHistoryPage(all, cached.items), []));
+    setNextHistoryCursor(result.pages[result.pages.length - 1]?.nextCursor ?? null);
+  }
+
+  async function loadPreviousHistoryPage() {
+    if (!historyVisible || !backendAvailable || !earlierHistoryCursorsRef.current.length || loadingMoreHistoryRef.current) return;
+    const cursor = earlierHistoryCursorsRef.current[earlierHistoryCursorsRef.current.length - 1];
+    const generation = historyRequestGenerationRef.current;
+    loadingMoreHistoryRef.current = true; setLoadingMoreHistory(true);
+    try {
+      const page = await searchItems(debouncedQuery, activeFilter, cursor);
+      if (historyRequestGenerationRef.current !== generation) return;
+      applyHistoryPage({cursor, nextCursor: page.nextCursor, items: page.items}, 'previous');
+    } catch (error) {
+      if (historyRequestGenerationRef.current === generation) setStatusMessage(getErrorMessage(error, '加载较早记录失败'));
+    } finally {
+      if (historyRequestGenerationRef.current === generation) {loadingMoreHistoryRef.current = false; setLoadingMoreHistory(false);}
+    }
+  }
+
   function handleHistoryScroll(container: HTMLDivElement) {
     if (historyScrollFrameRef.current !== null) return;
     historyScrollFrameRef.current = window.requestAnimationFrame(() => {
@@ -634,6 +687,7 @@ export default function App() {
       const nextWindow = calculateVariableVirtualWindow({cumulativeHeights: cumulativeHeightsRef.current, scrollTop: container.scrollTop, viewportHeight: container.clientHeight});
       const current = virtualWindowRef.current;
       if (nextWindow.startIndex !== current.startIndex || nextWindow.endIndex !== current.endIndex) setScrollTop(container.scrollTop);
+      if (container.scrollTop <= 100 && earlierHistoryCursorsRef.current.length) {void loadPreviousHistoryPage(); return;}
       if (shouldLoadNextHistoryPage({
       scrollTop: container.scrollTop,
       clientHeight: container.clientHeight,
@@ -668,7 +722,8 @@ export default function App() {
   virtualWindowRef.current = virtualWindow;
 
   const virtualItems = windowVisible ? visibleItems.slice(virtualWindow.startIndex, virtualWindow.endIndex) : [];
-  const selectedItem = visibleItems.find((item) => item.id === selectedId) ?? visibleItems[0];
+  const selectedItem = visibleItems.find((item) => item.id === selectedId) ?? (retainedSelectedRef.current?.id === selectedId ? retainedSelectedRef.current : undefined) ?? visibleItems[0];
+  if (selectedItem) retainedSelectedRef.current = selectedItem;
   const selectedIdentity = useMemo(
     () => selectedItem ? createItemIdentity(selectedItem) : null,
     [selectedItem?.hash, selectedItem?.id, selectedItem?.updatedAt],
@@ -771,6 +826,7 @@ export default function App() {
       await deleteBackendItem(id);
     }
     if (selectedIdentityRef.current?.itemId === id) {
+      retainedSelectedRef.current = null;
       detailRequestRef.current = beginDetailRequest(detailRequestRef.current, null);
       selectedIdentityRef.current = null;
       setDetailSlot(null);
@@ -809,11 +865,11 @@ export default function App() {
     setSelectedId(item.id);
     if (backendAvailable) {
       try {
-        await getCurrentWindow().hide();
+        await hideMainWindow();
         await pasteItem(item.id, plainText);
         setStatusMessage('已粘贴当前记录');
       } catch (error) {
-        await getCurrentWindow().show();
+        await showMainWindow();
         await getCurrentWindow().setFocus();
         setStatusMessage(getErrorMessage(error, '粘贴失败'));
       }
@@ -869,7 +925,7 @@ export default function App() {
       } else {
         // Hide window and clear search
         setQuery('');
-        void getCurrentWindow().hide();
+        void hideMainWindow();
       }
       return;
     }
@@ -1004,7 +1060,7 @@ export default function App() {
     }
   }
 
-  if (featuresOpen) return <ProductivityPanel item={selectedItem??null} ids={[...selectedIds]} onClose={()=>setFeaturesOpen(false)} onChanged={()=>setRefreshVersion(v=>v+1)} onQuery={value=>{setActiveView('clipboard');setQuery(value);}} onOptions={setFeatureOptions} />;
+  if (featuresOpen) return <ProductivityPanel windowVisible={windowVisible} item={selectedItem??null} ids={[...selectedIds]} onClose={()=>setFeaturesOpen(false)} onChanged={()=>setRefreshVersion(v=>v+1)} onQuery={value=>{setActiveView('clipboard');setQuery(value);}} onOptions={setFeatureOptions} />;
 
   if (settingsOpen) {
     return (
@@ -1031,7 +1087,7 @@ export default function App() {
     );
   }
 
-  if (activeView === 'files') return <Suspense fallback={<main className="app-shell"><p>正在加载文件搜索…</p></main>}><FileSearchView onFeatures={()=>setFeaturesOpen(true)} onBack={() => setActiveView('clipboard')} onSettings={() => setSettingsOpen(true)} recording={recording} onRecordingChange={() => void handleRecordingChange(!recording)} focusRequest={workspaceFocusRequest} /></Suspense>;
+  if (activeView === 'files') return <Suspense fallback={<main className="app-shell"><p>正在加载文件搜索…</p></main>}><FileSearchView windowVisible={windowVisible} onFeatures={()=>setFeaturesOpen(true)} onBack={() => setActiveView('clipboard')} onSettings={() => setSettingsOpen(true)} recording={recording} onRecordingChange={() => void handleRecordingChange(!recording)} focusRequest={workspaceFocusRequest} /></Suspense>;
 
   return (
     <main
@@ -1458,12 +1514,11 @@ export default function App() {
                     <ImagePreview url={convertFileSrc(detailImagePath)} title={getVisualPreview(selectedItem)} />
                   </div>
                 ) : (
-                  <pre
+                  <TextPreview key={selectedItem.id}
                     className={selectedDetailLoadStatus.loading ? 'detail-content is-loading' : 'detail-content'}
-                    aria-busy={selectedDetailLoadStatus.loading}
-                  >
-                    {maskPreview(detailDisplayContent,featureOptions.mask_previews)}
-                  </pre>
+                    content={maskPreview(detailDisplayContent,featureOptions.mask_previews)}
+                    loading={selectedDetailLoadStatus.loading}
+                  />
                 )}
                 <div className="detail-actions">
                   <button className="primary-action" onClick={() => void pasteSelectedItem()}>

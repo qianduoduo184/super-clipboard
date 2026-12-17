@@ -703,6 +703,11 @@ pre {
 
 .media-preview { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1; overflow: hidden; }
 .image-media-scroll img { display: block; height: auto; margin: 0 auto; }
+.image-media-scroll canvas { display: block; margin: 0 auto; }
+.text-preview { display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: hidden; }
+.text-preview pre { overflow: auto; min-height: 0; }
+.text-preview-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.text-preview-controls span { font-size: 11px; color: var(--muted); }
 .preview-dialog-backdrop { position: fixed; inset: 0; z-index: 500; display: flex; align-items: center; justify-content: center; padding: 18px; background: rgba(0, 0, 0, .6); }
 .preview-dialog { display: flex; flex-direction: column; width: min(1400px, 96vw); height: 94vh; overflow: hidden; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow-overlay); }
 .preview-dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px 14px; flex: 0 0 auto; border-bottom: 1px solid var(--border); }
