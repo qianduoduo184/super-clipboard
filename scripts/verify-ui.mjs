@@ -136,13 +136,13 @@ try {
             state.settings.file_search = structuredClone(args.options); return args.options;
           }
           if (command === 'select_everything_executable') return state.selectedEverythingPath;
-          if (command === 'get_diagnostics') return {app_data_dir: 'C:\\UI Test', log_path: 'C:\\UI Test\\app.log'};
+          if (command === 'get_diagnostics') return {app_data_dir: 'C:\\UI Test', log_path: 'C:\\UI Test\\app.log', clipboard_shortcut_active: state.clipboardShortcutActive ?? true, file_search_shortcut_active: true};
           if (command === 'check_update') return {available: false};
           if (command === 'set_global_shortcut' || command === 'set_file_search_shortcut') {
             const field = command === 'set_global_shortcut' ? 'global_shortcut' : 'file_search_shortcut';
             const other = field === 'global_shortcut' ? 'file_search_shortcut' : 'global_shortcut';
             if (args.shortcut === state.settings[other]) throw new Error('剪贴板与文件搜索快捷键不能相同');
-            state.settings[field] = args.shortcut; return structuredClone(state.settings);
+            state.settings[field] = args.shortcut; if (field === 'global_shortcut') state.clipboardShortcutActive = true; return structuredClone(state.settings);
           }
           if (command === 'plugin:app|version') return version;
           if (command === 'get_clipboard_status') return {blocked: false, message: '', required_additional: 0, revision: 0};
@@ -165,6 +165,7 @@ try {
           if (command === 'get_file_search_status') return {state: 'ready', exePath: state.settings.file_search.everything_path || 'C:\\Everything.exe', version: '1.4.1', indexReady: true, fastSorts: ['modified_desc', 'modified_asc', 'name_asc', 'name_desc', 'size_desc', 'path_asc'], message: '已连接 Everything'};
           if (command === 'search_files') {
             const request = args.request;
+            if (state.deferFileSearch) await new Promise(done => state.pendingFileSearch.push(done));
             if (request.query === '图标回归') {
               const samples = [
                 ['MM_WETYPE_20261216.xlog', 'xlog', false], ['settings_diagnostic.log', 'log', false],
@@ -207,6 +208,57 @@ try {
       };
     }, {defaults, version: manifest.version});
     await page.goto(base, {waitUntil: 'domcontentloaded', timeout: 30000});
+    await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor();
+    {
+      await page.evaluate(() => {
+        window.__uiFixture.deferFileSearch = true;
+        window.__uiFixture.pendingFileSearch = [];
+        window.__uiFixture.emit('open-clipboard');
+        window.__uiFixture.emit('open-file-search');
+      });
+      await page.getByRole('textbox', {name: '搜索本机文件'}).waitFor();
+      await page.waitForFunction(() => window.__uiFixture.pendingFileSearch.length > 0);
+      await page.waitForTimeout(250);
+      await page.evaluate(() => window.__uiFixture.pendingFileSearch.shift()());
+      await page.locator('[aria-label="文件搜索结果"][aria-busy="false"]').waitFor({timeout: 1000});
+      assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'search_files').length), 1, 'opening files must not supersede an identical initial query');
+      await page.evaluate(() => {window.__uiFixture.deferFileSearch = false;});
+      await page.getByRole('textbox', {name: '搜索本机文件'}).fill('切换保持');
+      await page.waitForFunction(() => window.__uiFixture.calls.some(call => call.command === 'search_files' && call.args.request.query === '切换保持'));
+      await page.locator('[aria-label="文件搜索结果"][aria-busy="false"]').waitFor();
+      const beforeSwitch = await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'search_files').length);
+      await page.evaluate(() => window.__uiFixture.emit('open-clipboard'));
+      await page.getByRole('textbox', {name: '搜索剪贴板记录'}).waitFor();
+      await page.evaluate(() => window.__uiFixture.emit('open-file-search'));
+      await page.waitForFunction(() => document.querySelector('[aria-label="搜索本机文件"]')?.value === '切换保持', null, {timeout: 1000});
+      await page.locator('[aria-label="文件搜索结果"][aria-busy="false"]').waitFor();
+      assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'search_files').length), beforeSwitch, 'reopening a fresh file page must reuse its results');
+      await page.evaluate(() => {window.__uiFixture.deferFileSearch = true;});
+      await page.getByRole('textbox', {name: '搜索本机文件'}).fill('切换进行中');
+      await page.waitForFunction(() => window.__uiFixture.pendingFileSearch.length === 1);
+      const pendingId = await page.evaluate(() => window.__uiFixture.calls.findLast(call => call.command === 'search_files').args.request.requestId);
+      await page.evaluate(() => window.__uiFixture.emit('open-clipboard'));
+      await page.getByRole('textbox', {name: '搜索剪贴板记录'}).waitFor();
+      await page.evaluate(() => window.__uiFixture.emit('open-file-search'));
+      await page.waitForFunction(() => window.__uiFixture.pendingFileSearch.length === 2);
+      assert.ok(await page.evaluate(id => window.__uiFixture.calls.some(call => call.command === 'cancel_file_search' && call.args.requestId === id), pendingId), 'leaving an in-flight file page must cancel its own request');
+      assert.ok(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'cancel_file_search').every(call => Number.isInteger(call.args.requestId))), 'page cancellation must always be scoped');
+      await page.evaluate(() => {window.__uiFixture.deferFileSearch = false; while (window.__uiFixture.pendingFileSearch.length) window.__uiFixture.pendingFileSearch.shift()();});
+      await page.locator('[aria-label="文件搜索结果"][aria-busy="false"]').waitFor({timeout: 1000});
+      await page.getByRole('button', {name: '清空文件搜索', exact: true}).click();
+      await page.waitForFunction(() => document.querySelector('[aria-label="搜索本机文件"]')?.value === '');
+      await page.locator('[aria-label="文件搜索结果"][aria-busy="false"]').waitFor();
+      await page.evaluate(() => window.__uiFixture.emit('open-clipboard'));
+      await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor();
+      console.log(`PASS ${profile.name}: delayed first file response and cached workspace switching`);
+      if (process.env.UI_REGRESSION_ONLY === 'workspace-switch') {await context.close(); continue;}
+    }
+    await page.evaluate(() => {window.__uiFixture.clipboardShortcutActive = false;});
+    await page.getByRole('button', {name: '打开设置', exact: true}).click();
+    await page.getByRole('button', {name: '快捷键', exact: true}).click();
+    await page.getByRole('alert').filter({hasText: '剪贴板快捷键未启用'}).waitFor();
+    await page.evaluate(() => {window.__uiFixture.clipboardShortcutActive = true;});
+    await page.keyboard.press('Escape');
     await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor();
     assert.ok((await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).innerText()).includes('1 分钟前'));
     const assertHistoryTextAlignment = async () => {

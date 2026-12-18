@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 ### Security
 
+## [1.1.22] - 2026-12-18
+
+### Fixed
+- Removed duplicate initial file queries, retained fresh results when switching workspaces, and scoped cancellation to its owning request.
+- Read settings independently of queued clipboard work during file search initialization.
+- Accepted complete injected Ctrl double taps while keeping Ctrl+C/V from triggering the gesture.
+- Prevented multiple instances from competing for global shortcuts and surfaced actual shortcut registration failures in settings.
+
+### Added
+- Native second-launch regression, delayed-query UI recovery and workspace cache checks, and file query/shortcut diagnostics.
+
 ## [1.1.21] - 2026-12-18
 
 ### Fixed

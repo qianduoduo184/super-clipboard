@@ -126,6 +126,7 @@ impl NativeShortcuts {
             CONTEXT.with(|context| *context.borrow_mut() = None);
         })?;
         let thread_id = result.recv_timeout(Duration::from_secs(3))??;
+        crate::diagnostics::info(format!("shortcuts: native keyboard hook ready thread_id={thread_id}"));
         Ok(Self { registry, thread_id })
     }
 
@@ -188,10 +189,6 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
 
 impl HookContext {
     fn process(&mut self, event: &KBDLLHOOKSTRUCT, message: u32) -> bool {
-        if event.flags & LLKHF_INJECTED != 0 {
-            self.tracker.reset_taps();
-            return false;
-        }
         let key = event.vkCode as u16;
         let down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
         let Ok(state) = self.registry.lock() else { return false; };
@@ -203,7 +200,10 @@ impl HookContext {
         }
         let repeated = self.tracker.is_pressed(key);
         let double_ctrl = self.tracker.update(key, down, self.started.elapsed().as_millis() as u64);
-        let exact_alt_space = key == VK_SPACE && event.flags & LLKHF_ALTDOWN != 0
+        // Remote-control and accessibility keyboards can mark their Ctrl input as
+        // injected. Track complete taps as usual; Ctrl+C/V still cancels the
+        // gesture through the non-Ctrl key, so our paste injection cannot open it.
+        let exact_alt_space = key == VK_SPACE && event.flags & LLKHF_INJECTED == 0 && event.flags & LLKHF_ALTDOWN != 0
             && ![VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_LWIN, VK_RWIN]
                 .iter().any(|key| self.tracker.is_pressed(*key));
         if down && exact_alt_space && (capture.is_some() || state.alt_space.is_some()) {
@@ -322,5 +322,24 @@ mod tests {
         context.process(&event(VK_LCONTROL, 0), WM_KEYDOWN);
         context.process(&event(VK_LCONTROL, 0), WM_KEYUP);
         assert!(receiver.try_recv().is_err());
+    }
+
+    #[test]
+    fn remote_input_ctrl_double_tap_activates_but_injected_copy_does_not() {
+        let (mut context, receiver) = context(Registry {
+            double_ctrl: Some(ShortcutTarget::Clipboard), ..Registry::default()
+        });
+        for _ in 0..2 {
+            context.process(&event(VK_LCONTROL, LLKHF_INJECTED), WM_KEYDOWN);
+            context.process(&event(VK_LCONTROL, LLKHF_INJECTED), WM_KEYUP);
+        }
+        assert!(matches!(receiver.try_recv(), Ok(Action::Activate(ShortcutTarget::Clipboard, NativeShortcut::DoubleCtrl))), "two complete injected Ctrl taps must work with remote keyboard input");
+        context.process(&event(VK_LCONTROL, LLKHF_INJECTED), WM_KEYDOWN);
+        context.process(&event(0x43, LLKHF_INJECTED), WM_KEYDOWN);
+        context.process(&event(0x43, LLKHF_INJECTED), WM_KEYUP);
+        context.process(&event(VK_LCONTROL, LLKHF_INJECTED), WM_KEYUP);
+        context.process(&event(VK_LCONTROL, LLKHF_INJECTED), WM_KEYDOWN);
+        context.process(&event(VK_LCONTROL, LLKHF_INJECTED), WM_KEYUP);
+        assert!(receiver.try_recv().is_err(), "Ctrl+C followed by one Ctrl tap is not a double tap");
     }
 }

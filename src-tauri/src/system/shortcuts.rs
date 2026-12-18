@@ -56,11 +56,16 @@ fn register_handler(app: &AppHandle, shortcut_text: &str, target: ShortcutTarget
 }
 
 pub(crate) fn activate(app: &AppHandle, target: ShortcutTarget) {
+    crate::diagnostics::info(format!("shortcuts: activating {target:?}"));
     if let Some(window) = app.get_webview_window("main") {
         crate::system::paste_target::remember();
         crate::productivity::native::position_main(app, &window);
-        let _ = crate::system::window_lifecycle::show(&window);
-        let _ = app.emit(target.event_name(), ());
+        if let Err(error) = crate::system::window_lifecycle::show(&window) {
+            crate::diagnostics::error(format!("shortcuts: window restore failed target={target:?} error={error}"));
+        }
+        if let Err(error) = app.emit(target.event_name(), ()) {
+            crate::diagnostics::error(format!("shortcuts: workspace event failed target={target:?} error={error}"));
+        }
     }
 }
 
@@ -97,7 +102,7 @@ pub fn register_shortcut(
     if let Ok(mut guard) = current_shortcut.lock() {
         *guard = Some(shortcut_text.to_string());
     }
-
+    crate::diagnostics::info(format!("shortcuts: registered target={target:?} binding={shortcut_text}"));
     Ok(())
 }
 
@@ -114,6 +119,7 @@ pub fn replace_shortcut(
         |text| register_handler(app, text, target),
         |text| unregister_handler(app, text, target))?;
     *current = Some(next_shortcut.to_string());
+    crate::diagnostics::info(format!("shortcuts: replaced target={target:?} binding={next_shortcut}"));
     Ok(())
 }
 

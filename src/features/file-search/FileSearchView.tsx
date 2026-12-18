@@ -22,6 +22,14 @@ const SORTS: {key: FileSort; label: string}[] = [
 ];
 function date(value: number | null) {return value == null ? '未知' : new Date(value).toLocaleString();}
 
+export type FileSearchSession = {
+  query: string; rootPath: string | null; category: FileCategory;
+  options: FileSearchSettings; engine: EngineStatus | null; offset: number;
+  page: FileSearchPage | null; selected: FileResult | null; message: string;
+  cache: Map<string, {page: FileSearchPage; time: number}>;
+  lastApplied: {key: string; time: number} | null;
+};
+
 function PreviewPane({file, enabled, windowVisible, report}: {file: FileResult | null; enabled: boolean; windowVisible: boolean; report: (message: string) => void}) {
   const [detail, setDetail] = useState<FileResult | null>(null);
   const [preview, setPreview] = useState<FilePreview | null>(null);
@@ -89,25 +97,36 @@ function PreviewPane({file, enabled, windowVisible, report}: {file: FileResult |
     </div>
   </aside>;
 }
-export default function FileSearchView({onBack, onSettings, recording, onRecordingChange, focusRequest, onFeatures, windowVisible}: {onBack: () => void; onSettings: () => void; recording: boolean; onRecordingChange: () => void; focusRequest: number; onFeatures?:()=>void; windowVisible: boolean}) {
-  const [query, setQuery] = useState(''); const [debounced, setDebounced] = useState('');
+export default function FileSearchView({onBack, onSettings, recording, onRecordingChange, focusRequest, onFeatures, windowVisible, session}: {onBack: () => void; onSettings: () => void; recording: boolean; onRecordingChange: () => void; focusRequest: number; onFeatures?:()=>void; windowVisible: boolean; session: {current: FileSearchSession | null}}) {
+  const restored = useRef(session.current).current;
+  const fresh = useRef(!!restored && restored.engine?.state === 'ready' && !!restored.lastApplied && Date.now() - restored.lastApplied.time < 60000).current;
+  const [query, setQuery] = useState(restored?.query ?? ''); const [debounced, setDebounced] = useState(restored?.query ?? '');
   const [searchTick, setSearchTick] = useState(0);
-  const [rootPath, setRootPath] = useState<string | null>(null); const [category, setCategory] = useState<FileCategory>('all');
-  const [options, setOptions] = useState<FileSearchSettings>(defaultFileSearchSettings);
-  const [engine, setEngine] = useState<EngineStatus | null>(null); const [initialized, setInitialized] = useState(false);
-  const [offset, setOffset] = useState(0); const [page, setPage] = useState<FileSearchPage | null>(null);
-  const [selected, setSelected] = useState<FileResult | null>(null); const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState('正在连接本机文件搜索'); const [revision, setRevision] = useState(0);
-  const [jump, setJump] = useState('1'); const [starting, setStarting] = useState(false);
+  const queryChanged = useRef(false);
+  const [rootPath, setRootPath] = useState<string | null>(restored?.rootPath ?? null); const [category, setCategory] = useState<FileCategory>(restored?.category ?? 'all');
+  const [options, setOptions] = useState<FileSearchSettings>(restored?.options ?? defaultFileSearchSettings);
+  const [engine, setEngine] = useState<EngineStatus | null>(fresh ? restored!.engine : null); const [initialized, setInitialized] = useState(fresh);
+  const [offset, setOffset] = useState(restored?.offset ?? 0); const [page, setPage] = useState<FileSearchPage | null>(fresh ? restored!.page : null);
+  const [selected, setSelected] = useState<FileResult | null>(fresh ? restored!.selected : null); const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState(fresh ? restored!.message : '正在连接本机文件搜索'); const [revision, setRevision] = useState(0);
+  const [jump, setJump] = useState(String(Math.floor((restored?.offset ?? 0) / 50) + 1)); const [starting, setStarting] = useState(false);
   const [menu, setMenu] = useState<{x: number; y: number; file: FileResult} | null>(null);
   const [scrollTop, setScrollTop] = useState(0); const [viewportHeight, setViewportHeight] = useState(380);
   const alive = useRef(true); const expected = useRef(0); const optionsRef = useRef(options);
-  const cache = useRef(new Map<string, {page: FileSearchPage; time: number}>());
-  const lastApplied = useRef<{key: string; time: number} | null>(null);
+  const pendingRequest = useRef<number | null>(null);
+  function cancelPendingSearch() {
+    const requestId = pendingRequest.current; pendingRequest.current = null;
+    if (requestId !== null) void cancelFileSearch(requestId).catch(() => {});
+  }
+  const cache = useRef(fresh ? restored!.cache : new Map<string, {page: FileSearchPage; time: number}>());
+  const lastApplied = useRef<{key: string; time: number} | null>(fresh ? restored!.lastApplied : null);
+  useEffect(() => {
+    session.current = {query, rootPath, category, options, engine, offset, page, selected, message, cache: cache.current, lastApplied: lastApplied.current};
+  }, [query, rootPath, category, options, engine, offset, page, selected, message, session]);
   useEffect(() => {
     if (windowVisible) return;
     expected.current = ++requestSerial;
-    void cancelFileSearch().catch(() => {});
+    cancelPendingSearch();
     const timer = window.setTimeout(() => cache.current.clear(), 30000);
     return () => window.clearTimeout(timer);
   }, [windowVisible]);
@@ -129,18 +148,22 @@ export default function FileSearchView({onBack, onSettings, recording, onRecordi
   useEffect(() => {
     alive.current = true;
     if (!isTauri()) {setMessage('文件搜索需要 Windows 桌面版，请运行完整应用。'); return () => {alive.current = false;};}
-    void (async () => {
+    if (!fresh) void (async () => {
       try {
-        const settings = await getSettings(); const status = await getFileSearchStatus();
+        const [settings, status] = await Promise.all([getSettings(), getFileSearchStatus()]);
         if (!alive.current) return;
         const next = {...defaultFileSearchSettings(), ...settings.file_search};
         if (next.sort === 'modified_desc' && !status.fastSorts.includes('modified_desc')) next.sort = 'name_asc';
         optionsRef.current = next; setOptions(next); setEngine(status); setMessage(status.message); setInitialized(true);
       } catch(e) {if (alive.current) setMessage(getErrorMessage(e, '文件搜索需要 Windows 完整应用后端，请运行 npm run tauri dev'));}
     })();
-    return () => {alive.current = false; expected.current = ++requestSerial; void cancelFileSearch().catch(() => {});};
+    return () => {alive.current = false; expected.current = ++requestSerial; cancelPendingSearch();};
   }, []);
-  useEffect(() => {const timer = window.setTimeout(() => {setDebounced(query); setSearchTick(t => t + 1);}, 120); return () => window.clearTimeout(timer);}, [query]);
+  useEffect(() => {
+    if (!queryChanged.current) return;
+    const timer = window.setTimeout(() => {queryChanged.current = false; setDebounced(query); setSearchTick(t => t + 1);}, 120);
+    return () => window.clearTimeout(timer);
+  }, [query]);
   async function refreshEngine() {
     try {const status = await getFileSearchStatus(); if (!alive.current) return; setEngine(status); setMessage(status.message); if (status.state === 'ready') {setInitialized(true); setStarting(false);}}
     catch(e) {if (alive.current) setMessage(getErrorMessage(e, '连接失败'));}
@@ -166,14 +189,18 @@ export default function FileSearchView({onBack, onSettings, recording, onRecordi
       if (!preserve) {if (list.current) list.current.scrollTop = 0; setScrollTop(0);}
     };
     if (existing && Date.now() - existing.time < 60000) apply({...existing.page, requestId: id});
-    else void searchFiles({requestId: id, query: debounced, rootPath, category, sort: options.sort, offset, limit: 50}).then(value => {
+    else {
+      pendingRequest.current = id;
+      void searchFiles({requestId: id, query: debounced, rootPath, category, sort: options.sort, offset, limit: 50}).then(value => {
       if (ignore || !currentFileResponse(expected.current, value)) return;
       cache.current.set(key, {page: value, time: Date.now()}); while (cache.current.size > 5) cache.current.delete(cache.current.keys().next().value!);
       apply(value);
-    }).catch(e => {if (!ignore && expected.current === id) {setLoading(false); if (!String(e).includes('SEARCH_SUPERSEDED')) setMessage(getErrorMessage(e, '搜索失败'));}});
-    return () => {ignore = true;};
+    }).catch(e => {if (!ignore && expected.current === id) {setLoading(false); setMessage(String(e).includes('SEARCH_SUPERSEDED') ? '搜索已取消，请刷新重试' : getErrorMessage(e, '搜索失败'));}})
+      .finally(() => {if (pendingRequest.current === id) pendingRequest.current = null;});
+    }
+    return () => {ignore = true; if (pendingRequest.current === id) cancelPendingSearch();};
   }, [initialized, engine?.state, debounced, searchTick, rootPath, category, options.sort, offset, revision, windowVisible]);
-  function changeQuery(value: string) {expected.current = ++requestSerial; setQuery(value); setOffset(0); setPage(null); setSelected(null); void cancelFileSearch().catch(() => {});}
+  function changeQuery(value: string) {if (value === query) return; queryChanged.current = true; expected.current = ++requestSerial; setQuery(value); setOffset(0); setPage(null); setSelected(null); cancelPendingSearch();}
   function changeRoot(value: string | null) {setRootPath(value); setOffset(0); if (value) save({...optionsRef.current, recent_dirs: rememberDirectory(optionsRef.current.recent_dirs, value)});}
   async function chooseRoot() {try {const value = await selectDirectory(); if (value && alive.current) changeRoot(value);} catch(e) {setMessage(getErrorMessage(e, '目录选择失败'));}}
   async function chooseEngine() {try {const value = await selectEverythingExecutable(); if (!value) return; const next = {...optionsRef.current, everything_path: value}; await updateFileSearchSettings(next); if (alive.current) {optionsRef.current = next; setOptions(next); await refreshEngine();}} catch(e) {setMessage(getErrorMessage(e, 'Everything 路径无效'));}}

@@ -33,7 +33,12 @@ use crate::AppState;
 #[tauri::command]
 pub async fn get_file_search_status(app: AppHandle) -> Result<crate::file_search::EngineStatus, String> {
     let path = app.state::<AppState>().settings.lock().map_err(|e| e.to_string())?.file_search.everything_path.clone();
-    tauri::async_runtime::spawn_blocking(move || crate::file_search::status(path.as_deref())).await.map_err(|e|e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let status = crate::file_search::status(path.as_deref());
+        crate::diagnostics::info(format!("file-search: status={} elapsed_ms={}", status.state, started.elapsed().as_millis()));
+        status
+    }).await.map_err(|e|e.to_string())
 }
 #[tauri::command]
 pub async fn start_file_search_engine(app: AppHandle) -> Result<(), String> {
@@ -42,11 +47,23 @@ pub async fn start_file_search_engine(app: AppHandle) -> Result<(), String> {
 }
 #[tauri::command]
 pub async fn search_files(app: AppHandle, request: crate::file_search::SearchRequest) -> Result<crate::file_search::SearchPage, String> {
-    let sequence=app.state::<crate::file_search::FileSearchState>().begin_search();
-    tauri::async_runtime::spawn_blocking(move || app.state::<crate::file_search::FileSearchState>().search(request,sequence)).await.map_err(|e|e.to_string())?
+    let request_id = request.request_id;
+    let sequence=app.state::<crate::file_search::FileSearchState>().begin_search_request(request_id);
+    crate::diagnostics::info(format!("file-search: begin request_id={request_id} query_len={} offset={} sort={:?}", request.query.chars().count(), request.offset, request.sort));
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        let result = app.state::<crate::file_search::FileSearchState>().search(request,sequence);
+        match &result {
+            Ok(page) => crate::diagnostics::info(format!("file-search: complete request_id={request_id} elapsed_ms={} items={} total={}", started.elapsed().as_millis(), page.items.len(), page.total)),
+            Err(error) => crate::diagnostics::warn(format!("file-search: failed request_id={request_id} elapsed_ms={} error={error}", started.elapsed().as_millis())),
+        }
+        result
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub fn cancel_file_search(state: State<'_,crate::file_search::FileSearchState>) {state.cancel();}
+pub fn cancel_file_search(state: State<'_,crate::file_search::FileSearchState>, request_id: Option<u64>) {
+    if let Some(request_id) = request_id {state.cancel_request(request_id);} else {state.cancel();}
+}
 #[tauri::command]
 pub async fn get_file_search_detail(app:AppHandle, token:String)->Result<crate::file_search::FileResult,String>{
     tauri::async_runtime::spawn_blocking(move || app.state::<crate::file_search::FileSearchState>().detail(&token)).await.map_err(|e|e.to_string())?
@@ -241,6 +258,8 @@ pub(crate) fn cleanup_pending_blobs(
 pub struct DiagnosticsInfo {
     pub app_data_dir: String,
     pub log_path: String,
+    pub clipboard_shortcut_active: bool,
+    pub file_search_shortcut_active: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -812,12 +831,21 @@ fn clear_history_inner(app: AppHandle, state: State<'_, AppState>) -> Result<(),
 }
 
 #[tauri::command]
-pub fn get_diagnostics(state: State<'_, AppState>) -> Result<DiagnosticsInfo, String> {
-    let log_path = crate::diagnostics::log_path().unwrap_or_else(|| state.log_path.clone());
-    Ok(DiagnosticsInfo {
-        app_data_dir: state.app_data_dir.to_string_lossy().to_string(),
-        log_path: log_path.to_string_lossy().to_string(),
-    })
+pub async fn get_diagnostics(app: AppHandle) -> Result<DiagnosticsInfo, String> {
+    // Shortcut replacement may hold these locks while scheduling native work.
+    // Read them off the UI thread so diagnostics cannot block that work.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let log_path = crate::diagnostics::log_path().unwrap_or_else(|| state.log_path.clone());
+        let clipboard_shortcut_active = state.current_shortcut.lock().map_err(|e| e.to_string())?.is_some();
+        let file_search_shortcut_active = state.current_file_search_shortcut.lock().map_err(|e| e.to_string())?.is_some();
+        Ok(DiagnosticsInfo {
+            app_data_dir: state.app_data_dir.to_string_lossy().to_string(),
+            log_path: log_path.to_string_lossy().to_string(),
+            clipboard_shortcut_active,
+            file_search_shortcut_active,
+        })
+    }).await.map_err(|error| error.to_string())?
 }
 
 fn apply_autostart_setting(app: &AppHandle, enabled: bool) -> anyhow::Result<()> {
@@ -2694,11 +2722,13 @@ pub async fn clear_history(app: AppHandle, executor: State<'_, crate::clipboard:
 }
 
 #[tauri::command]
-pub async fn get_settings(app: AppHandle, executor: State<'_, crate::clipboard::executor::ClipboardExecutor>) -> Result<AppSettings, String> {
-    executor.execute(move || {
+pub async fn get_settings(app: AppHandle) -> Result<AppSettings, String> {
+    // A settings snapshot only needs its own lock. File search initialization
+    // must not queue behind history reads, image processing, or paste commands.
+    tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         get_settings_inner(state)
-    }).await
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

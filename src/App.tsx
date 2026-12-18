@@ -44,6 +44,7 @@ import {applyProductivityOptions,maskPreview,numberPasteIndex} from './lib/produ
 import {defaultOptions,type ProductivitySettings} from './features/productivity/types';
 import {reclaimResources,showEdgeDock} from './features/history/api';
 const FileSearchView = lazy(() => import('./features/file-search/FileSearchView'));
+import type {FileSearchSession} from './features/file-search/FileSearchView';
 import {
   advanceImageFallback,
   beginDetailRequest,
@@ -200,6 +201,7 @@ function useDebouncedValue<T>(value: T, delay: number) {
 export default function App() {
   const [activeView, setActiveView] = useState<'clipboard' | 'files'>(() => import.meta.env.DEV && window.location.hash === '#files' ? 'files' : 'clipboard');
   const activeViewRef = useRef(activeView);
+  const fileSearchSession = useRef<FileSearchSession | null>(null);
   const [workspaceFocusRequest, setWorkspaceFocusRequest] = useState(0);
   activeViewRef.current = activeView;
   useEffect(() => {
@@ -1070,6 +1072,7 @@ export default function App() {
         onRecordingChange={(value) => void handleRecordingChange(value)}
         onRecordingLoaded={setRecording}
         onSettingsChanged={(settings) => {
+          fileSearchSession.current = null;
           setRecording(settings.recording_enabled);
           setPreviewEnabled(settings.preview_enabled);
           setNavFiltersConfig(settings.nav_filters_config);
@@ -1087,7 +1090,7 @@ export default function App() {
     );
   }
 
-  if (activeView === 'files') return <Suspense fallback={<main className="app-shell"><p>正在加载文件搜索…</p></main>}><FileSearchView windowVisible={windowVisible} onFeatures={()=>setFeaturesOpen(true)} onBack={() => setActiveView('clipboard')} onSettings={() => setSettingsOpen(true)} recording={recording} onRecordingChange={() => void handleRecordingChange(!recording)} focusRequest={workspaceFocusRequest} /></Suspense>;
+  if (activeView === 'files') return <Suspense fallback={<main className="app-shell"><p>正在加载文件搜索…</p></main>}><FileSearchView session={fileSearchSession} windowVisible={windowVisible} onFeatures={()=>setFeaturesOpen(true)} onBack={() => setActiveView('clipboard')} onSettings={() => {fileSearchSession.current = null; setSettingsOpen(true);}} recording={recording} onRecordingChange={() => void handleRecordingChange(!recording)} focusRequest={workspaceFocusRequest} /></Suspense>;
 
   return (
     <main

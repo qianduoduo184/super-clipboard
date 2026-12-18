@@ -88,6 +88,10 @@ fn main() {
     diagnostics::install_panic_hook();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            diagnostics::info("instance: second launch, activating existing clipboard window");
+            system::shortcuts::activate(app, system::shortcuts::ShortcutTarget::Clipboard);
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
@@ -114,11 +118,6 @@ fn main() {
             #[cfg(windows)]
             app.manage(system::paste_target::start()?);
             app.manage(clipboard::executor::ClipboardExecutor::new()?);
-            #[cfg(target_os = "windows")]
-            match system::shortcuts::NativeShortcuts::start(app.handle().clone()) {
-                Ok(shortcuts) => { app.manage(shortcuts); }
-                Err(error) => diagnostics::error(format!("setup: native shortcut listener failed: {error}")),
-            }
             app.manage(file_search::FileSearchState::new(app.path().resource_dir()?));
             let default_data = app.path().app_data_dir()?;
             let executable_dir = std::env::current_exe()?.parent().unwrap().to_path_buf();
@@ -137,6 +136,11 @@ fn main() {
                 }
             };
             diagnostics::info("setup: app data directory resolved");
+            #[cfg(target_os = "windows")]
+            match system::shortcuts::NativeShortcuts::start(app.handle().clone()) {
+                Ok(shortcuts) => { app.manage(shortcuts); }
+                Err(error) => diagnostics::error(format!("setup: native shortcut listener failed: {error}")),
+            }
 
             let settings_path = bootstrap_dir.join("settings.json");
             diagnostics::info(format!("setup: settings_path={}", settings_path.display()));

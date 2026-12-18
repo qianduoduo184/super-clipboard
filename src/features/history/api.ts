@@ -69,6 +69,8 @@ export type AppSettings = {
 export type DiagnosticsInfo = {
   app_data_dir: string;
   log_path: string;
+  clipboard_shortcut_active?: boolean;
+  file_search_shortcut_active?: boolean;
 };
 
 export type UpdateInfo = {
@@ -223,7 +225,7 @@ export async function importBackup(backupPath: string, merge: boolean) {
 export const getFileSearchStatus = () => invoke<EngineStatus>('get_file_search_status');
 export const startFileSearchEngine = () => invoke<void>('start_file_search_engine');
 export const searchFiles = (request: FileSearchRequest) => invoke<FileSearchPage>('search_files', {request});
-export const cancelFileSearch = () => invoke<void>('cancel_file_search');
+export const cancelFileSearch = (requestId?: number) => invoke<void>('cancel_file_search', {requestId});
 export const getFileSearchDetail = (token: string) => invoke<FileResult>('get_file_search_detail', {token});
 export const getFilePreview = (request: PreviewRequest) => invoke<FilePreview>('get_file_preview', {request});
 export const openFileSearchResult = (token: string, operation: 'open' | 'reveal') => invoke<void>('open_file_search_result', {token, operation});

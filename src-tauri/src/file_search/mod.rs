@@ -159,6 +159,14 @@ impl FileSearchState {
     pub fn begin_search(&self) -> u64 {
         self.engine.begin()
     }
+    pub fn begin_search_request(&self, request_id: u64) -> u64 {
+        self.engine.begin_request(request_id)
+    }
+    pub fn cancel_request(&self, request_id: u64) {
+        if self.engine.cancel_request(request_id) {
+            self.preview_sequence.fetch_add(1, Ordering::SeqCst);
+        }
+    }
     pub fn search(&self, request: SearchRequest, sequence: u64) -> Result<SearchPage, String> {
         let expression = build_expression(&request)?;
         let limit = request.limit.clamp(1, 200);
@@ -391,6 +399,18 @@ mod tests {
         assert_eq!(first.total, second.total);
         for item in second.items {
             assert!(!first.items.iter().any(|f| f.full_path == item.full_path));
+        }
+        let fast_sorts = status(None).fast_sorts;
+        for id in 2..=4 {
+            let mut initial = request("", Category::All);
+            initial.request_id = id;
+            initial.sort = if fast_sorts.contains(&Sort::ModifiedDesc) { Sort::ModifiedDesc } else { Sort::NameAsc };
+            let sequence = state.begin_search_request(id);
+            state.cancel_request(id - 1); // Late cleanup from the previous page.
+            let page = state.search(initial, sequence).unwrap();
+            assert_eq!(page.items.len(), 50);
+            assert!(page.elapsed_ms < 1500, "initial indexed page took {} ms", page.elapsed_ms);
+            eprintln!("Everything initial page: request {id}, {} ms, {} indexed files", page.elapsed_ms, page.total);
         }
         eprintln!(
             "Everything: {} results; first page {} ms",

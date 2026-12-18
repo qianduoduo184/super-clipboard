@@ -20,7 +20,7 @@ super-clipboard 使用 GitHub Actions 自动构建 Windows 成品并上传到 Gi
 6. 执行 `npm run ci:frontend`，包含前端测试和 TypeScript 类型检查。
 7. 执行 `npm run test:ui`，构建正式前端并验证四组窗口、主题及页面交互；需要 Chrome，GitHub Windows runner 使用预装的 Chrome。
 8. 执行 `cargo test --locked --manifest-path src-tauri/Cargo.toml`。
-   随后执行 `cargo run --locked --manifest-path src-tauri/Cargo.toml --example window_lifecycle_regression`，用隔离窗口验证真实主线程恢复与可见性事件，防止原生锁重入。
+   随后执行 `cargo run --locked --manifest-path src-tauri/Cargo.toml --example window_lifecycle_regression`，用隔离窗口验证重复启动转交已有进程、真实主线程恢复与可见性事件，防止多进程争抢快捷键及原生锁重入。
 9. 检查 updater signing Secret 是否存在。
 10. Secret 存在时，构建带签名的安装包和更新产物；无效密钥会导致构建失败。
 11. Secret 缺失时，临时关闭 `bundle.createUpdaterArtifacts`。

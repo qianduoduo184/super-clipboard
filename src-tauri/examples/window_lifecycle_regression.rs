@@ -14,6 +14,7 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
 static VISIBILITY: OnceLock<mpsc::Sender<bool>> = OnceLock::new();
+static SECOND_INSTANCE: OnceLock<mpsc::Sender<()>> = OnceLock::new();
 
 #[tauri::command]
 fn visibility_observed(visible: bool) {
@@ -24,11 +25,49 @@ fn visibility_observed(visible: bool) {
 
 #[tauri::command]
 fn regression_ready(app: AppHandle) {
+    if std::env::args().any(|arg| arg == "--secondary-instance-regression") {
+        eprintln!("FAIL: a second instance reached setup instead of activating the existing window");
+        std::process::exit(1);
+    }
     let window = app.get_webview_window("main").expect("regression window");
     let dispatcher = window.clone();
     let (visibility, observed) = mpsc::channel();
     VISIBILITY.set(visibility).expect("one regression run");
+    let (second_instance, activated) = mpsc::channel();
+    SECOND_INSTANCE.set(second_instance).expect("one instance regression");
     std::thread::spawn(move || {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command.arg("--secondary-instance-regression");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x08000000);
+        }
+        let mut child = command.spawn().expect("start isolated second instance");
+        if activated.recv_timeout(Duration::from_secs(5)).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            eprintln!("FAIL: second launch did not activate the existing regression window");
+            std::process::exit(1);
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("second instance exit") {break status;}
+            if std::time::Instant::now() >= deadline {
+                let _ = child.kill(); let _ = child.wait();
+                eprintln!("FAIL: second instance did not exit in three seconds"); std::process::exit(1);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if !status.success() {
+            eprintln!("FAIL: second instance did not exit successfully");
+            std::process::exit(1);
+        }
+        println!("PASS: a second launch activated the existing window and exited before setup");
+        match observed.recv_timeout(Duration::from_secs(5)) {
+            Ok(true) => {},
+            value => {eprintln!("FAIL: second launch visibility did not reach the page: {value:?}"); std::process::exit(1);}
+        }
         for iteration in 0..10 {
             let target = window.clone();
             let (done, completed) = mpsc::channel();
@@ -81,6 +120,10 @@ fn regression_ready(app: AppHandle) {
 
 fn main() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(sender) = SECOND_INSTANCE.get() { let _ = sender.send(()); }
+            if let Some(window) = app.get_webview_window("main") { let _ = window_lifecycle::show(&window); }
+        }))
         .invoke_handler(tauri::generate_handler![
             regression_ready,
             visibility_observed

@@ -2,7 +2,7 @@ use super::{EngineStatus, FileResult, SearchRequest, Sort};
 use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    mpsc, Arc,
+    mpsc, Arc, Mutex,
 };
 
 pub struct RawPage {
@@ -20,6 +20,7 @@ struct Job {
 pub struct Engine {
     sender: mpsc::Sender<Job>,
     latest: Arc<AtomicU64>,
+    active_request: Mutex<Option<u64>>,
 }
 impl Engine {
     pub fn new() -> Self {
@@ -51,13 +52,27 @@ impl Engine {
                 }
             })
             .expect("unable to start Everything IPC worker");
-        Self { sender, latest }
+        Self { sender, latest, active_request: Mutex::new(None) }
     }
     pub fn cancel(&self) {
+        let mut active = self.active_request.lock().unwrap_or_else(|e| e.into_inner());
+        *active = None;
         self.latest.fetch_add(1, Ordering::SeqCst);
     }
     pub fn begin(&self) -> u64 {
+        self.begin_request(0)
+    }
+    pub fn begin_request(&self, request_id: u64) -> u64 {
+        let mut active = self.active_request.lock().unwrap_or_else(|e| e.into_inner());
+        *active = Some(request_id);
         self.latest.fetch_add(1, Ordering::SeqCst) + 1
+    }
+    pub fn cancel_request(&self, request_id: u64) -> bool {
+        let mut active = self.active_request.lock().unwrap_or_else(|e| e.into_inner());
+        if *active != Some(request_id) { return false; }
+        *active = None;
+        self.latest.fetch_add(1, Ordering::SeqCst);
+        true
     }
     pub fn query(
         &self,
@@ -237,6 +252,19 @@ pub(super) fn parse_results(bytes: &[u8], limit: u32) -> Result<RawPage, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_page_cancellation_cannot_supersede_a_new_search() {
+        let engine = Engine::new();
+        engine.begin_request(41);
+        let current = engine.begin_request(42);
+        assert!(!engine.cancel_request(41));
+        assert_eq!(engine.latest.load(Ordering::SeqCst), current);
+        assert!(engine.cancel_request(42));
+        assert_ne!(engine.latest.load(Ordering::SeqCst), current);
+        let next = engine.begin_request(43);
+        assert!(!engine.cancel_request(42));
+        assert_eq!(engine.latest.load(Ordering::SeqCst), next);
+    }
     #[test]
     fn custom_executable_path_survives_restart_and_overrides_automatic_detection() {
         let root = std::env::temp_dir().join(format!("super-clipboard-custom-engine-{}", uuid::Uuid::new_v4()));

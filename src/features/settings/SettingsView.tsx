@@ -23,6 +23,7 @@ import {
   parseBackupInfo,
   importBackup,
   type BackupInfo,
+  type DiagnosticsInfo,
 } from '../history/api';
 import {
   applyThemeMode,
@@ -68,7 +69,7 @@ export default function SettingsView({
     updateSettingValue(createDefaultSettings(), 'recording_enabled', recording),
   );
   const [status, setStatus] = useState('设置将在 Tauri 后端可用时自动同步');
-  const [diagnostics, setDiagnostics] = useState<{ app_data_dir: string; log_path: string } | null>(null);
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsInfo | null>(null);
   const [capturingShortcut, setCapturingShortcut] = useState<'clipboard' | 'files' | null>(null);
   const [shortcutDraft, setShortcutDraft] = useState('');
   const [shortcutError, setShortcutError] = useState('');
@@ -244,6 +245,7 @@ export default function SettingsView({
     setShortcutError('');
     try {
       const savedSettings = await (target === 'files' ? setFileSearchShortcut(shortcut) : setGlobalShortcut(shortcut));
+      void getDiagnostics().then(setDiagnostics).catch(() => {});
       const mergedSettings = mergeSettings(savedSettings);
       setSettings(mergedSettings);
       applyThemeMode(mergedSettings.theme_mode);
@@ -704,6 +706,8 @@ export default function SettingsView({
         </div>
 </section>
 <section className="settings-section" hidden={settingsSection !== 'shortcuts'} aria-labelledby="settings-shortcuts-title"><h2 id="settings-shortcuts-title" className="settings-section-title">快捷键</h2>
+        {diagnostics?.clipboard_shortcut_active === false && <p className="setting-validation-error" role="alert">剪贴板快捷键未启用，可能已被其他程序占用。请修改快捷键并保存；双击 Ctrl 需要原生键盘监听正常运行。</p>}
+        {diagnostics?.file_search_shortcut_active === false && <p className="setting-validation-error" role="alert">文件搜索快捷键未启用，可能已被其他程序占用。请修改快捷键并保存。</p>}
 <div className="setting-row shortcut-setting">
           <span className="setting-icon"><Keyboard size={18} /></span>
           <span>
