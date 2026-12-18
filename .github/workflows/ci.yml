@@ -47,3 +47,6 @@ jobs:
 
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Run native window lifecycle regression
+        run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example window_lifecycle_regression

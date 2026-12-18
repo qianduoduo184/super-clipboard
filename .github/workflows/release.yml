@@ -70,6 +70,9 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
+      - name: Run native window lifecycle regression
+        run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example window_lifecycle_regression
+
       - name: Check updater signing secrets
         id: signing-secrets
         shell: pwsh
@@ -100,21 +103,18 @@ jobs:
             **版本**: v${{ steps.version.outputs.version }}
 
             本次更新：
-            - 新增当前界面设计体系分析，梳理导航、列表、预览、操作入口和设置的复杂性。
-            - 新增剪贴板与文件搜索统一设计方案，明确共用页面骨架、筛选控件、列表、详情和操作栏。
-            - 更新版本历史与文档入口，区分设计方案、现有功能和后续实施范围。
+            - 修复图片粘贴失败后恢复窗口时的主线程死锁；粘贴目标不可用时能够恢复界面并显示错误。
+            - 将窗口显示与可见性事件发送移到原生 WebView 回调之外，避免重复获取窗口锁。
+            - 增加真实 Tauri 窗口连续 10 次隐藏/恢复和事件送达回归，并加入 CI 与发布检查。
+            - 增加四组窗口和主题下的图片粘贴失败恢复、错误提示和搜索可操作性检查。
 
-            **界面统一目前是设计提案，尚未实装；本次安装包继续使用现有界面。**
+            已经卡死的旧进程需要退出，更新到本版本后重新启动。
+            具体目标应用的图片粘贴、焦点、DPI 和跨设备兼容仍需按文档实机验收。
 
-            设计与实施说明：
-            - docs/ui-redesign-proposal-2026-12-17.md
-            - docs/workspace-ui-unification-2026-12-17.md
+            详细原因与验证：docs/image-paste-freeze-2026-12-18.md。
+            剪贴板与文件搜索的统一界面仍是设计提案，尚未实装；本次保留现有界面。
 
-            当前版本保留已有剪贴板、Everything 文件搜索、效率与隐私功能及 v1.1.19 的预览内存与闲置资源优化。
-            Everything 文件搜索需要已安装并运行 Everything。自动更新以 Release 实际签名产物为准。
-
-            验证：前端测试与类型检查、页面回归、Rust 测试、Tauri Windows release build。
-            真实应用粘贴、焦点、DPI 和跨设备兼容继续按文档所列范围进行实机验收。
+            验证：前端测试与类型检查、四组页面回归、Rust 测试、真实原生窗口回归、Tauri Windows release build。
 
           releaseDraft: false
           prerelease: false
@@ -144,21 +144,18 @@ jobs:
             **版本**: v${{ steps.version.outputs.version }}
 
             本次更新：
-            - 新增当前界面设计体系分析，梳理导航、列表、预览、操作入口和设置的复杂性。
-            - 新增剪贴板与文件搜索统一设计方案，明确共用页面骨架、筛选控件、列表、详情和操作栏。
-            - 更新版本历史与文档入口，区分设计方案、现有功能和后续实施范围。
+            - 修复图片粘贴失败后恢复窗口时的主线程死锁；粘贴目标不可用时能够恢复界面并显示错误。
+            - 将窗口显示与可见性事件发送移到原生 WebView 回调之外，避免重复获取窗口锁。
+            - 增加真实 Tauri 窗口连续 10 次隐藏/恢复和事件送达回归，并加入 CI 与发布检查。
+            - 增加四组窗口和主题下的图片粘贴失败恢复、错误提示和搜索可操作性检查。
 
-            **界面统一目前是设计提案，尚未实装；本次安装包继续使用现有界面。**
+            已经卡死的旧进程需要退出，更新到本版本后重新启动。
+            具体目标应用的图片粘贴、焦点、DPI 和跨设备兼容仍需按文档实机验收。
 
-            设计与实施说明：
-            - docs/ui-redesign-proposal-2026-12-17.md
-            - docs/workspace-ui-unification-2026-12-17.md
+            详细原因与验证：docs/image-paste-freeze-2026-12-18.md。
+            剪贴板与文件搜索的统一界面仍是设计提案，尚未实装；本次保留现有界面。
 
-            当前版本保留已有剪贴板、Everything 文件搜索、效率与隐私功能及 v1.1.19 的预览内存与闲置资源优化。
-            Everything 文件搜索需要已安装并运行 Everything。自动更新以 Release 实际签名产物为准。
-
-            验证：前端测试与类型检查、页面回归、Rust 测试、Tauri Windows release build。
-            真实应用粘贴、焦点、DPI 和跨设备兼容继续按文档所列范围进行实机验收。
+            验证：前端测试与类型检查、四组页面回归、Rust 测试、真实原生窗口回归、Tauri Windows release build。
 
             注意：未配置 TAURI_SIGNING_PRIVATE_KEY 时只生成 Windows 安装包，不生成自动更新签名产物。
 

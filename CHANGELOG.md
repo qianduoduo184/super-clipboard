@@ -14,6 +14,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 ### Security
 
+## [1.1.21] - 2026-12-18
+
+### Fixed
+- Prevented a main-thread deadlock while restoring the window after a failed image paste. Visibility events are emitted after the native WebView callback releases its window lock.
+
+### Added
+- Native regression covering ten window hide/show cycles and delivered visibility events, plus UI coverage for failed image paste recovery.
+- Native lifecycle regression now runs in CI and release checks.
+
 ## [1.1.20] - 2026-12-17
 
 ### Added

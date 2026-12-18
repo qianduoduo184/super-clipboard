@@ -103,6 +103,7 @@ try {
           state.calls.push({command, args});
           if (command === 'plugin:window|is_visible') return state.visible;
           if (command === 'hide_main_window' || command === 'show_main_window') return;
+          if (command === 'paste_item' && state.failPaste) throw new Error(state.failPaste);
           if (command === 'set_shortcut_capture') { state.captureTarget = args.target; return; }
           if (command === 'get_settings') return structuredClone(state.settings);
           if (command === 'get_feature_dashboard') return {tags:state.tags,metadata:args.id?{item_id:args.id,note:state.notes[args.id]??'',tags:state.tags,ocr:'',encrypted:false,modified_at:0}:null,queue:state.queue,security:state.security,options:state.settings.productivity};
@@ -308,6 +309,23 @@ try {
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '放大查看');
     assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'hide_main_window').length), 0);
     assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'paste_item').length), 0);
+    await page.evaluate(() => { window.__uiFixture.failPaste = '未记录粘贴目标，请从目标应用重新唤起面板'; });
+    await page.getByRole('button', {name: '粘贴记录：长条截图', exact: true}).click();
+    await page.getByText('未记录粘贴目标，请从目标应用重新唤起面板', {exact: true}).waitFor();
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.findLast(call => call.command === 'paste_item').args.id), 'image-1');
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'show_main_window').length), 1);
+    await search.fill('长条');
+    await page.waitForFunction(() => window.__uiFixture.calls.findLast(call => call.command === 'search_items')?.args.query === '长条');
+    await page.getByRole('button', {name: '粘贴记录：长条截图', exact: true}).waitFor();
+    await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor({state: 'detached'});
+    await page.getByRole('button', {name: '清空剪贴板搜索', exact: true}).click();
+    await page.waitForFunction(() => window.__uiFixture.calls.findLast(call => call.command === 'search_items')?.args.query === '');
+    await page.getByRole('button', {name: '预览记录：第一条文本记录', exact: true}).click();
+    await page.evaluate(() => {
+      window.__uiFixture.failPaste = null;
+      window.__uiFixture.calls = window.__uiFixture.calls.filter(call => !['paste_item', 'hide_main_window', 'show_main_window'].includes(call.command));
+    });
+    console.log(`PASS ${profile.name}: failed image paste restores the window, reports the target error and keeps search responsive`);
     await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).click();
     assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'paste_item').length), 1);
     await page.screenshot({path: resolve(output, `${profile.name}-clipboard.png`)});

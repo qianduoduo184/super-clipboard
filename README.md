@@ -2,7 +2,7 @@
 
 super-clipboard 是一个 Windows 优先、高性能、独立运行的剪贴板管理应用。通过「点击即粘贴」的交互模式，实现快速访问剪贴板历史并自动粘贴到当前应用。
 
-**当前仓库版本：v1.1.20**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
+**当前仓库版本：v1.1.21**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
 
 [![Release](https://img.shields.io/github/v/release/qianduoduo184/super-clipboard)](https://github.com/qianduoduo184/super-clipboard/releases)
 [![CI](https://github.com/qianduoduo184/super-clipboard/actions/workflows/ci.yml/badge.svg)](https://github.com/qianduoduo184/super-clipboard/actions)
@@ -289,6 +289,7 @@ npm run tauri build
 - [Everything 文件搜索](docs/file-search.md) - 搜索集成、预览格式和读取限制
 - [界面设计分析](docs/ui-redesign-proposal-2026-12-17.md) - 当前界面体系、复杂性与新设计提案
 - [两个工作区统一方案](docs/workspace-ui-unification-2026-12-17.md) - 剪贴板与文件搜索的公共布局、控件和实施顺序（尚未实装）
+- [图片粘贴卡死修复](docs/image-paste-freeze-2026-12-18.md) - 原生窗口恢复死锁的原因、修复与回归
 - [UI 优化验收](docs/ui-optimization.md) - P1/P2 修复范围和页面验证记录
 - [测试报告](docs/TEST_REPORT.md) - 自动化测试详细报告
 - [TODO](docs/TODO.md) - 开发进度和待办事项
@@ -335,7 +336,12 @@ chore: 构建/工具链相关
 
 ## 版本历史
 
-### v1.1.20（当前仓库版本）
+### v1.1.21（当前仓库版本）
+
+- 修复图片粘贴目标校验失败后恢复窗口时的主线程死锁，窗口可恢复并显示错误。
+- 加入真实 Tauri 窗口连续恢复和可见性事件回归，CI 与发布流程自动检查。
+
+### v1.1.20
 
 - 新增当前界面设计体系分析与简化方案。
 - 新增剪贴板和文件搜索的统一设计提案，明确公共布局、筛选、列表、详情与操作控件。
