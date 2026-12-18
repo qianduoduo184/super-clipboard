@@ -23,7 +23,7 @@ test('compact file results show more rows and keep virtual offsets aligned', () 
   const compact = calculateVirtualWindow({itemCount: 50, scrollTop: 0, viewportHeight: 300, itemHeight: fileRowHeight(true), overscan: 0});
   const regular = calculateVirtualWindow({itemCount: 50, scrollTop: 0, viewportHeight: 300, itemHeight: fileRowHeight(false), overscan: 0});
   assert.ok(compact.endIndex > regular.endIndex);
-  const scrolled = calculateVirtualWindow({itemCount: 50, scrollTop: 600, viewportHeight: 300, itemHeight: fileRowHeight(true), overscan: 0});
+  const scrolled = calculateVirtualWindow({itemCount: 50, scrollTop: 640, viewportHeight: 300, itemHeight: fileRowHeight(true), overscan: 0});
   assert.equal(scrolled.startIndex, 10);
-  assert.equal(scrolled.offsetTop, 600);
+  assert.equal(scrolled.offsetTop, 640);
 });

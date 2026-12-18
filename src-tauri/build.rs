@@ -1,5 +1,8 @@
 fn main() {
-    tauri_build::build();
+    mod ipc_permissions { include!("src/ipc_commands.rs"); }
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
+        tauri_build::AppManifest::new().commands(ipc_permissions::IPC_COMMANDS)
+    )).expect("build application command permissions");
     #[cfg(windows)]
     {
         // The native regression example needs the same common-controls activation

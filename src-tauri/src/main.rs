@@ -123,12 +123,12 @@ fn main() {
             let executable_dir = std::env::current_exe()?.parent().unwrap().to_path_buf();
             let portable = executable_dir.join("portable.flag").is_file();
             let bootstrap_dir = if portable {executable_dir.join("data")} else {default_data.clone()};
-            let bootstrap_settings = AppSettings::load(&bootstrap_dir.join("settings.json")).unwrap_or_else(|error|{diagnostics::warn(format!("setup: bootstrap settings load failed: {error}"));AppSettings::default()});
+            // Never silently erase privacy policy after corrupt/unreadable settings.
+            let bootstrap_settings = AppSettings::load(&bootstrap_dir.join("settings.json"))?;
             let app_data = if portable {bootstrap_dir.clone()} else {bootstrap_settings.custom_data_dir.as_ref().map(PathBuf::from).unwrap_or(default_data)};
             std::fs::create_dir_all(&app_data)?;
-            app.asset_protocol_scope().allow_directory(&app_data, true)?;
             let fallback_log_path = app_data.join("logs").join("super-clipboard.log");
-            let log_path = match diagnostics::init(&app_data) {
+            let log_path = match diagnostics::init(&app_data, bootstrap_settings.custom_log_dir.as_deref()) {
                 Ok(path) => path,
                 Err(error) => {
                     eprintln!("failed to initialize diagnostics log: {error}");
@@ -146,6 +146,8 @@ fn main() {
             diagnostics::info(format!("setup: settings_path={}", settings_path.display()));
 
             let blob_dir = blobs::ensure_blob_dir(&app_data)?;
+            backup::cleanup_interrupted_imports(&app_data)?;
+            app.asset_protocol_scope().allow_directory(&blob_dir, false)?;
             diagnostics::info(format!("setup: blob_dir={}", blob_dir.display()));
             let image_store = Arc::new(ImageBlobStore::new(
                 blob_dir.clone(),
@@ -185,17 +187,9 @@ fn main() {
                 migration_outcome.usage, migration_outcome.quota_blocked
             ));
 
-            let loaded_settings = match AppSettings::load(&settings_path) {
-                Ok(settings) => settings,
-                Err(error) => {
-                    diagnostics::error(format!(
-                        "setup: settings load failed, using defaults: {error}"
-                    ));
-                    AppSettings::default()
-                }
-            };
+            let loaded_settings = bootstrap_settings;
             let settings = Arc::new(Mutex::new(loaded_settings));
-            productivity::native::set_exclusions(settings.lock().map_err(|e|anyhow::anyhow!(e.to_string()))?.productivity.excluded_apps.clone());
+            productivity::native::set_exclusions(settings.lock().map_err(|e|anyhow::anyhow!(e.to_string()))?.productivity.excluded_apps.clone())?;
             let current_shortcut = Arc::new(Mutex::new(None));
             let current_file_search_shortcut = Arc::new(Mutex::new(None));
             let capacity_status = Arc::new(Mutex::new(
@@ -331,6 +325,7 @@ fn main() {
             commands::set_file_search_shortcut,
             commands::clear_history,
             commands::get_diagnostics,
+            commands::retry_blob_cleanup,
             commands::check_update,
             commands::install_update,
             commands::select_directory,

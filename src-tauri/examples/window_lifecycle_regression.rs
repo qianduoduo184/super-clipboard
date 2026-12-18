@@ -11,19 +11,17 @@ mod diagnostics {
 use std::sync::mpsc;
 use std::sync::OnceLock;
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Listener};
 
 static VISIBILITY: OnceLock<mpsc::Sender<bool>> = OnceLock::new();
 static SECOND_INSTANCE: OnceLock<mpsc::Sender<()>> = OnceLock::new();
 
-#[tauri::command]
 fn visibility_observed(visible: bool) {
     if let Some(sender) = VISIBILITY.get() {
         let _ = sender.send(visible);
     }
 }
 
-#[tauri::command]
 fn regression_ready(app: AppHandle) {
     if std::env::args().any(|arg| arg == "--secondary-instance-regression") {
         eprintln!("FAIL: a second instance reached setup instead of activating the existing window");
@@ -124,11 +122,12 @@ fn main() {
             if let Some(sender) = SECOND_INSTANCE.get() { let _ = sender.send(()); }
             if let Some(window) = app.get_webview_window("main") { let _ = window_lifecycle::show(&window); }
         }))
-        .invoke_handler(tauri::generate_handler![
-            regression_ready,
-            visibility_observed
-        ])
-        .setup(|_| {
+        .setup(|app| {
+            let handle = app.handle().clone();
+            app.listen("regression-ready", move |_| regression_ready(handle.clone()));
+            app.listen("regression-visibility", move |event| {
+                if let Ok(visible) = serde_json::from_str(event.payload()) {visibility_observed(visible);}
+            });
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(20));
                 if VISIBILITY.get().is_none() {

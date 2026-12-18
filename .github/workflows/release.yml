@@ -98,22 +98,29 @@ jobs:
           tagName: super-clipboard-v__VERSION__
           releaseName: super-clipboard v__VERSION__
           releaseBody: |
-            自动发版：本版本由 GitHub Actions 构建并上传 Windows 安装包。
+            自动发版：本版本由 GitHub Actions 构建 Windows 安装包及可用的签名更新产物。
 
             **版本**: v${{ steps.version.outputs.version }}
 
             本次更新：
-            - 文件搜索首次打开不再重复查询；切换工作区保留有效结果，旧请求取消不会影响新查询。
-            - 配置读取独立于剪贴板任务，避免初始化排队等待。
-            - 双击 Ctrl 兼容完整的注入输入，Ctrl+C/V 等组合仍不会误触发。
-            - 重复启动转交已有窗口，避免多进程争抢快捷键；设置显示实际注册失败，并补充原生与查询诊断。
+            - 两个工作区统一布局、筛选、列表密度、分栏、详情操作和状态栏。
+            - 自定义日志目录启动生效，失败回退有诊断；中文 NSIS 记住桌面快捷方式和安装后运行选择。
+            - 修复文本内存边界、图片解码与导入资源预算；迁移限定运行中数据/日志根与空目标，拒绝链接和目标抢占。
+            - 坏清理项持久隔离与安全重试，统一设置验证和原子保存，隐私策略异常时拒绝捕获。
+            - 收紧 CSP、图片协议和主/辅助窗口权限，加固 Everything 进程身份与随机请求编号验证。
+            - 同步仅 HTTPS WebDAV / mqtts，TLS 1.2+，逐消息随机盐 v2 密文封装及坏设备隔离。
 
-            升级后首次启动前，请退出全部旧版进程。真正被其他软件占用的组合快捷键仍需要修改。
-            另一台电脑的键盘、远程控制及安全软件环境需要升级后实机确认。
+            **升级提醒**：退出全部旧版进程并备份历史与有效设置。同步双方必须升级并重新上传 WebDAV 快照、发布 MQTT retained 消息、生成 LAN 临时地址；旧 v1 密文不兼容，不自动降级。旧 JSON 实际导入最多 256 MiB，迁移不覆盖非空目录。非空应用排除名单下未知来源不捕获，坏设置需要恢复有效配置。
 
-            详细原因与验证：docs/workspace-shortcuts-fix-2026-12-18.md。
+            LAN 仍为临时 HTTP 上的端到端密文，未强制 TLS，请勿公开临时地址。Windows IPC 加固不等于密码学认证。
 
-            验证：前端与类型检查、四组页面回归、Rust 测试、原生第二次启动与十次窗口恢复、本机 Everything 索引查询、Windows release build。
+            本地验证：前端 93 项及类型检查、Rust 313 项（8 项默认忽略）、四组页面/CSP、原生第二实例与十次隐藏/唤起、Everything 实机分页、release / NSIS 构建。正式产物由本次 workflow 重新验证构建。
+
+            真实 TLS 服务、跨机器 LAN / 便携、辅助窗口生产恶意 IPC 拒绝和安装器完整点击流程仍待实机验收。未宣称整个静态安全报告全部关闭。
+
+            详细说明：docs/RELEASE_v1.1.23.md、docs/security-hardening-2026-12-18.md。
+
+            未配置签名 Secret 时只提供安装包，不生成自动更新签名产物。
 
           releaseDraft: false
           prerelease: false
@@ -138,24 +145,29 @@ jobs:
           tagName: super-clipboard-v__VERSION__
           releaseName: super-clipboard v__VERSION__
           releaseBody: |
-            自动发版：本版本由 GitHub Actions 构建并上传 Windows 安装包。
+            自动发版：本版本由 GitHub Actions 构建 Windows 安装包及可用的签名更新产物。
 
             **版本**: v${{ steps.version.outputs.version }}
 
             本次更新：
-            - 文件搜索首次打开不再重复查询；切换工作区保留有效结果，旧请求取消不会影响新查询。
-            - 配置读取独立于剪贴板任务，避免初始化排队等待。
-            - 双击 Ctrl 兼容完整的注入输入，Ctrl+C/V 等组合仍不会误触发。
-            - 重复启动转交已有窗口，避免多进程争抢快捷键；设置显示实际注册失败，并补充原生与查询诊断。
+            - 两个工作区统一布局、筛选、列表密度、分栏、详情操作和状态栏。
+            - 自定义日志目录启动生效，失败回退有诊断；中文 NSIS 记住桌面快捷方式和安装后运行选择。
+            - 修复文本内存边界、图片解码与导入资源预算；迁移限定运行中数据/日志根与空目标，拒绝链接和目标抢占。
+            - 坏清理项持久隔离与安全重试，统一设置验证和原子保存，隐私策略异常时拒绝捕获。
+            - 收紧 CSP、图片协议和主/辅助窗口权限，加固 Everything 进程身份与随机请求编号验证。
+            - 同步仅 HTTPS WebDAV / mqtts，TLS 1.2+，逐消息随机盐 v2 密文封装及坏设备隔离。
 
-            升级后首次启动前，请退出全部旧版进程。真正被其他软件占用的组合快捷键仍需要修改。
-            另一台电脑的键盘、远程控制及安全软件环境需要升级后实机确认。
+            **升级提醒**：退出全部旧版进程并备份历史与有效设置。同步双方必须升级并重新上传 WebDAV 快照、发布 MQTT retained 消息、生成 LAN 临时地址；旧 v1 密文不兼容，不自动降级。旧 JSON 实际导入最多 256 MiB，迁移不覆盖非空目录。非空应用排除名单下未知来源不捕获，坏设置需要恢复有效配置。
 
-            详细原因与验证：docs/workspace-shortcuts-fix-2026-12-18.md。
+            LAN 仍为临时 HTTP 上的端到端密文，未强制 TLS，请勿公开临时地址。Windows IPC 加固不等于密码学认证。
 
-            验证：前端与类型检查、四组页面回归、Rust 测试、原生第二次启动与十次窗口恢复、本机 Everything 索引查询、Windows release build。
+            本地验证：前端 93 项及类型检查、Rust 313 项（8 项默认忽略）、四组页面/CSP、原生第二实例与十次隐藏/唤起、Everything 实机分页、release / NSIS 构建。正式产物由本次 workflow 重新验证构建。
 
-            注意：未配置 TAURI_SIGNING_PRIVATE_KEY 时只生成 Windows 安装包，不生成自动更新签名产物。
+            真实 TLS 服务、跨机器 LAN / 便携、辅助窗口生产恶意 IPC 拒绝和安装器完整点击流程仍待实机验收。未宣称整个静态安全报告全部关闭。
+
+            详细说明：docs/RELEASE_v1.1.23.md、docs/security-hardening-2026-12-18.md。
+
+            未配置签名 Secret 时只提供安装包，不生成自动更新签名产物。
 
           releaseDraft: false
           prerelease: false

@@ -3,26 +3,44 @@ use serde::{Deserialize, Serialize};
 use std::sync::{OnceLock, RwLock};
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 static EXCLUSIONS: OnceLock<RwLock<Vec<String>>> = OnceLock::new();
-pub fn set_exclusions(apps: Vec<String>) {
-    if let Ok(mut current) = EXCLUSIONS.get_or_init(|| RwLock::new(vec![])).write() {
-        *current = apps;
-    }
+pub fn set_exclusions(apps: Vec<String>) -> Result<()> {
+    let mut current = EXCLUSIONS.get_or_init(|| RwLock::new(vec![])).write()
+        .map_err(|_| anyhow::anyhow!("应用排除策略不可用，已停止捕获"))?;
+    *current = apps;
+    Ok(())
 }
 pub fn source_excluded(source: Option<&str>) -> bool {
-    let Some(source) = source else {
-        return false;
-    };
+    source_excluded_with(EXCLUSIONS.get(), source)
+}
+fn source_excluded_with(policy: Option<&RwLock<Vec<String>>>, source: Option<&str>) -> bool {
+    // Unknown/unreadable policy is fail-closed. Unknown sources are only allowed
+    // when an explicitly loaded policy contains no exclusions.
+    let Some(policy) = policy else { return true; };
+    let Ok(apps) = policy.read() else { return true; };
+    if apps.is_empty() { return false; }
+    let Some(source) = source.filter(|s| !s.trim().is_empty()) else { return true; };
     let name = std::path::Path::new(source)
         .file_name()
         .unwrap_or_default()
         .to_string_lossy();
-    EXCLUSIONS
-        .get()
-        .and_then(|s| s.read().ok())
-        .is_some_and(|apps| {
-            apps.iter()
-                .any(|app| app.eq_ignore_ascii_case(source) || app.eq_ignore_ascii_case(&name))
-        })
+    apps.iter().any(|app| app.trim().eq_ignore_ascii_case(source) || app.trim().eq_ignore_ascii_case(&name))
+}
+
+#[cfg(test)]
+mod exclusion_security_tests {
+    use super::*;
+    #[test]
+    fn security_exclusions_fail_closed_without_poisoning_global_state() {
+        assert!(source_excluded_with(None, Some("safe.exe")));
+        let empty = RwLock::new(vec![]);
+        assert!(!source_excluded_with(Some(&empty), None));
+        let policy = RwLock::new(vec!["KeePass.exe".into()]);
+        assert!(source_excluded_with(Some(&policy), None));
+        assert!(source_excluded_with(Some(&policy), Some("C:\\Apps\\keepass.exe")));
+        assert!(!source_excluded_with(Some(&policy), Some("safe.exe")));
+        let _ = std::panic::catch_unwind(|| { let _guard = policy.write().unwrap(); panic!("poison fixture"); });
+        assert!(source_excluded_with(Some(&policy), Some("safe.exe")));
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]

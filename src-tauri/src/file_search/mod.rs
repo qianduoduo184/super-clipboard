@@ -168,10 +168,13 @@ impl FileSearchState {
         }
     }
     pub fn search(&self, request: SearchRequest, sequence: u64) -> Result<SearchPage, String> {
+        self.search_with_executable(request, sequence, None)
+    }
+    pub fn search_with_executable(&self, request: SearchRequest, sequence: u64, configured: Option<&str>) -> Result<SearchPage, String> {
         let expression = build_expression(&request)?;
         let limit = request.limit.clamp(1, 200);
         let started = Instant::now();
-        let raw = self.engine.query(&request, expression, limit, sequence)?;
+        let raw = self.engine.query(&request, expression, limit, sequence, engine::executable(configured))?;
         let mut registry = self.registry.lock().map_err(|_| "文件搜索状态不可用")?;
         let mut items = raw.items;
         for item in &mut items {

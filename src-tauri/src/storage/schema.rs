@@ -35,6 +35,14 @@ CREATE TABLE IF NOT EXISTS blob_cleanup_queue (
   path TEXT PRIMARY KEY,
   created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS blob_cleanup_failures (
+  path TEXT PRIMARY KEY,
+  reason TEXT NOT NULL,
+  attempts INTEGER NOT NULL,
+  quarantined INTEGER NOT NULL,
+  last_failed_at INTEGER NOT NULL
+);
 "#;
 
 pub const INDEX_SQL: &str = r#"

@@ -17,7 +17,9 @@ pub fn show_main_window(app: AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 use std::collections::HashMap;
+#[cfg(test)]
 use std::collections::HashSet;
+#[cfg(test)]
 use std::fs;
 #[cfg(test)]
 use std::io::{Read, Write};
@@ -47,12 +49,13 @@ pub async fn start_file_search_engine(app: AppHandle) -> Result<(), String> {
 }
 #[tauri::command]
 pub async fn search_files(app: AppHandle, request: crate::file_search::SearchRequest) -> Result<crate::file_search::SearchPage, String> {
+    let configured = app.state::<AppState>().settings.lock().map_err(|e|e.to_string())?.file_search.everything_path.clone();
     let request_id = request.request_id;
     let sequence=app.state::<crate::file_search::FileSearchState>().begin_search_request(request_id);
     crate::diagnostics::info(format!("file-search: begin request_id={request_id} query_len={} offset={} sort={:?}", request.query.chars().count(), request.offset, request.sort));
     tauri::async_runtime::spawn_blocking(move || {
         let started = std::time::Instant::now();
-        let result = app.state::<crate::file_search::FileSearchState>().search(request,sequence);
+        let result = app.state::<crate::file_search::FileSearchState>().search_with_executable(request, sequence, configured.as_deref());
         match &result {
             Ok(page) => crate::diagnostics::info(format!("file-search: complete request_id={request_id} elapsed_ms={} items={} total={}", started.elapsed().as_millis(), page.items.len(), page.total)),
             Err(error) => crate::diagnostics::warn(format!("file-search: failed request_id={request_id} elapsed_ms={} error={error}", started.elapsed().as_millis())),
@@ -109,10 +112,7 @@ fn update_file_search_settings_inner(state:State<'_,AppState>,mut options:crate:
 }
 
 fn validate_everything_executable(path: &Path) -> Result<(), String> {
-    if !path.is_absolute() || !path.is_file() || !path.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("Everything.exe")) {
-        return Err("请选择已安装的 Everything.exe，或输入其完整路径".into());
-    }
-    Ok(())
+    crate::system::settings::validate_everything_path(path, true).map_err(|e| e.to_string())
 }
 
 fn copy_image_blob_with<D, T>(
@@ -193,73 +193,27 @@ pub(crate) fn prune_history_with(
     })
 }
 
-pub(crate) fn cleanup_pending_blobs(
-    repository: &Mutex<crate::storage::repository::ClipboardRepository>,
-    blob_dir: &Path,
-) -> anyhow::Result<()> {
-    let (pending_paths, active_paths) = {
-        let repository = repository
-            .lock()
-            .map_err(|error| anyhow::anyhow!("repository lock poisoned: {error}"))?;
-        let pending = repository.pending_cleanup_paths()?;
-        if pending.is_empty() { return Ok(()); }
-        (pending, repository.active_blob_paths()?)
-    };
-    let active_paths = active_paths
-        .into_iter()
-        .flat_map(|path| {
-            let thumbnail = crate::blobs::thumbnail_path_for(&path);
-            [path, thumbnail]
-        })
-        .collect::<HashSet<_>>();
-
-    let mut first_error = None;
-    for path in pending_paths {
-        if active_paths.contains(&path) {
-            continue;
-        }
-        let cleanup_result = (|| {
-            anyhow::ensure!(
-                path.is_absolute() && path.parent() == Some(blob_dir),
-                "cleanup path outside allowed directory: {}",
-                path.display()
-            );
-            match fs::symlink_metadata(&path) {
-                Ok(metadata) => {
-                    anyhow::ensure!(
-                        metadata.file_type().is_file() || metadata.file_type().is_symlink(),
-                        "cleanup path is not a file: {}",
-                        path.display()
-                    );
-                    fs::remove_file(&path)?;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-            repository
-                .lock()
-                .map_err(|error| anyhow::anyhow!("repository lock poisoned: {error}"))?
-                .complete_cleanup_path(&path)?;
-            Ok::<(), anyhow::Error>(())
-        })();
-        if let Err(error) = cleanup_result {
-            if first_error.is_none() {
-                first_error = Some(error);
-            }
-        }
-    }
-    match first_error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+pub(crate) fn cleanup_pending_blobs(repository: &Mutex<crate::storage::repository::ClipboardRepository>, blob_dir: &Path) -> anyhow::Result<()> {
+    crate::storage::cleanup::run(repository, blob_dir)
 }
 
+#[tauri::command]
+pub async fn retry_blob_cleanup(app: AppHandle) -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        state.repository.lock().map_err(|e|e.to_string())?.retry_quarantined_cleanup().map_err(|e|e.to_string())?;
+        state.image_store.with_write(|root, _| crate::storage::cleanup::run(&state.repository, root)).map_err(|e|e.to_string())?;
+        let count = state.repository.lock().map_err(|e|e.to_string())?.quarantined_cleanup_count().map_err(|e|e.to_string());
+        count
+    }).await.map_err(|e|e.to_string())?
+}
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DiagnosticsInfo {
     pub app_data_dir: String,
     pub log_path: String,
     pub clipboard_shortcut_active: bool,
     pub file_search_shortcut_active: bool,
+    pub quarantined_cleanup_count: u64,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -279,7 +233,9 @@ pub struct BackupMetadata {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BackupData {
     pub metadata: BackupMetadata,
+    #[serde(deserialize_with = "crate::backup::deserialize_bounded_items")]
     pub items: Vec<ClipboardItem>,
+    #[serde(deserialize_with = "crate::backup::deserialize_bounded_items")]
     pub blobs: Vec<BlobData>,
 }
 
@@ -586,10 +542,12 @@ fn reorder_items_inner(state: State<'_, AppState>, ids: Vec<String>) -> Result<(
 fn set_recording_enabled_inner(state: State<'_, AppState>, enabled: bool) -> Result<(), String> {
     crate::diagnostics::info(format!("command: set_recording_enabled enabled={enabled}"));
     let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
-    settings.recording_enabled = enabled;
-    settings
+    let mut next = settings.clone();
+    next.recording_enabled = enabled;
+    next
         .save(&state.settings_path)
         .map_err(|error| error.to_string())?;
+    *settings = next;
     Ok(())
 }
 
@@ -613,29 +571,19 @@ fn update_settings_inner(
     next_settings: AppSettings,
 ) -> Result<AppSettings, String> {
     crate::diagnostics::info("command: update_settings");
-    let (current_shortcut, current_file_shortcut, current_update_check_date) = {
-        let settings = state.settings.lock().map_err(|error| error.to_string())?;
-        (
-            settings.global_shortcut.clone(),
-            settings.file_search_shortcut.clone(),
-            settings.last_update_check_date.clone(),
-        )
-    };
-    let mut next_settings = next_settings;
-    next_settings.productivity.validate().map_err(|e|e.to_string())?;
-    next_settings.global_shortcut = current_shortcut;
-    next_settings.file_search_shortcut = current_file_shortcut;
-    next_settings.last_update_check_date = current_update_check_date;
+    let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
+    let next_settings = settings.merge_general(next_settings).map_err(|e|e.to_string())?;
     apply_autostart_setting(&app, next_settings.autostart_enabled)
         .map_err(|error| error.to_string())?;
-    next_settings
+    if let Err(error) = next_settings
         .save(&state.settings_path)
-        .map_err(|error| error.to_string())?;
     {
-        let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
-        *settings = next_settings.clone();
+        let _ = apply_autostart_setting(&app, settings.autostart_enabled);
+        return Err(error.to_string());
     }
-    crate::productivity::native::set_exclusions(next_settings.productivity.excluded_apps.clone());
+    crate::productivity::native::set_exclusions(next_settings.productivity.excluded_apps.clone()).map_err(|e|e.to_string())?;
+    *settings = next_settings.clone();
+    drop(settings);
     prune_history_with(
         &state.repository,
         &state.image_store,
@@ -685,10 +633,12 @@ pub async fn check_update(
 
     {
         let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
-        settings.last_update_check_date = Some(today);
-        settings
+        let mut next = settings.clone();
+        next.last_update_check_date = Some(today);
+        next
             .save(&state.settings_path)
             .map_err(|error| error.to_string())?;
+        *settings = next;
     }
 
     Ok(match update {
@@ -839,11 +789,13 @@ pub async fn get_diagnostics(app: AppHandle) -> Result<DiagnosticsInfo, String> 
         let log_path = crate::diagnostics::log_path().unwrap_or_else(|| state.log_path.clone());
         let clipboard_shortcut_active = state.current_shortcut.lock().map_err(|e| e.to_string())?.is_some();
         let file_search_shortcut_active = state.current_file_search_shortcut.lock().map_err(|e| e.to_string())?.is_some();
+        let quarantined_cleanup_count = state.repository.lock().map_err(|e|e.to_string())?.quarantined_cleanup_count().map_err(|e|e.to_string())?;
         Ok(DiagnosticsInfo {
             app_data_dir: state.app_data_dir.to_string_lossy().to_string(),
             log_path: log_path.to_string_lossy().to_string(),
             clipboard_shortcut_active,
             file_search_shortcut_active,
+            quarantined_cleanup_count,
         })
     }).await.map_err(|error| error.to_string())?
 }
@@ -919,40 +871,8 @@ fn push_spacing(output: &mut String) {
 }
 
 fn validate_migration_paths(old_dir: &Path, new_dir: &Path) -> Result<(), String> {
-    let old_dir = old_dir
-        .canonicalize()
-        .map_err(|e| format!("解析源目录失败: {}", e))?;
-
-    // Security: Create and validate new directory atomically to prevent TOCTOU attacks
-    // If directory doesn't exist, create it with safe permissions
-    if !new_dir.exists() {
-        std::fs::create_dir_all(new_dir).map_err(|e| format!("创建新目录失败: {}", e))?;
-    }
-
-    // Immediately canonicalize after creation to prevent symlink swap attacks
-    let new_dir = new_dir
-        .canonicalize()
-        .map_err(|e| format!("解析新目录失败: {}", e))?;
-
-    // Verify it's a real directory, not a symlink
-    let metadata =
-        std::fs::symlink_metadata(&new_dir).map_err(|e| format!("读取新目录元数据失败: {}", e))?;
-    if metadata.is_symlink() {
-        return Err("新目录不能是符号链接".to_string());
-    }
-
-    if old_dir == new_dir {
-        return Err("新目录不能与源目录相同".to_string());
-    }
-    if new_dir.starts_with(&old_dir) {
-        return Err("新目录不能位于源目录内部".to_string());
-    }
-    if old_dir.starts_with(&new_dir) {
-        return Err("源目录不能位于新目录内部".to_string());
-    }
-    Ok(())
+    crate::system::migration::validate_paths(old_dir, new_dir).map_err(|e|e.to_string())
 }
-
 #[cfg(test)]
 fn safe_backup_blob_filename(filename: &str) -> Result<String, String> {
     let path = Path::new(filename);
@@ -989,93 +909,23 @@ pub async fn select_directory() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-pub async fn migrate_directory(
-    old_path: String,
-    new_path: String,
-    move_files: bool,
-) -> Result<(), String> {
-    use std::fs;
-    let old_dir = PathBuf::from(&old_path);
-    let new_dir = PathBuf::from(&new_path);
-
-    crate::diagnostics::info(format!(
-        "migrate_directory: old={} new={} move={}",
-        old_path, new_path, move_files
-    ));
-
-    // 验证路径
-    if !old_dir.exists() {
-        return Err(format!("源目录不存在: {}", old_path));
-    }
-    validate_migration_paths(&old_dir, &new_dir)?;
-
-    // 创建新目录
-    fs::create_dir_all(&new_dir).map_err(|e| format!("创建新目录失败: {}", e))?;
-
-    // 检查写权限
-    let test_file = new_dir.join(".test_write");
-    if let Err(e) = fs::write(&test_file, b"test") {
-        return Err(format!("新目录无写入权限: {}", e));
-    }
-    let _ = fs::remove_file(&test_file);
-
-    if move_files {
-        // 迁移文件
-        for entry in fs::read_dir(&old_dir).map_err(|e| format!("读取源目录失败: {}", e))? {
-            let entry = entry.map_err(|e| format!("读取目录项失败: {}", e))?;
-            let file_name = entry.file_name();
-            let old_file = old_dir.join(&file_name);
-            let new_file = new_dir.join(&file_name);
-
-            // 跳过 .test_write 文件
-            if file_name == ".test_write" {
-                continue;
-            }
-
-            // Security: Check if entry is a symlink before processing
-            let metadata = fs::symlink_metadata(&old_file)
-                .map_err(|e| format!("读取文件元数据失败: {}", e))?;
-            if metadata.is_symlink() {
-                crate::diagnostics::warn(format!(
-                    "migrate_directory: skipping symlink: {}",
-                    file_name.to_string_lossy()
-                ));
-                continue;
-            }
-
-            if metadata.is_file() {
-                fs::copy(&old_file, &new_file)
-                    .map_err(|e| format!("复制文件 {} 失败: {}", file_name.to_string_lossy(), e))?;
-                crate::diagnostics::info(format!("migrated: {}", file_name.to_string_lossy()));
-            } else if metadata.is_dir() {
-                // 递归复制目录
-                copy_dir_all(&old_file, &new_file)
-                    .map_err(|e| format!("复制目录 {} 失败: {}", file_name.to_string_lossy(), e))?;
-            }
-        }
-
-        crate::diagnostics::info("migrate_directory: files copied successfully");
-    }
-
-    Ok(())
+pub async fn migrate_directory(app: AppHandle, old_path: String, new_path: String, move_files: bool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let log_dir = state.log_path.parent().ok_or("日志目录不可用")?;
+        let source = crate::system::migration::authorized_source(Path::new(&old_path), &[&state.app_data_dir, log_dir]).map_err(|e|e.to_string())?;
+        let target = PathBuf::from(new_path);
+        validate_migration_paths(&source, &target)?;
+        if !move_files { return Ok(()); }
+        let logs_only = !state.app_data_dir.canonicalize().is_ok_and(|p|p == source)
+            && log_dir.canonicalize().is_ok_and(|p|p == source);
+        state.image_store.with_write(|_, _| {
+            let _repository = state.repository.lock().map_err(|e|anyhow::anyhow!(e.to_string()))?;
+            crate::diagnostics::flush();
+            crate::system::migration::copy_to_empty_directory(&source, &target, logs_only)
+        }).map_err(|e|e.to_string())
+    }).await.map_err(|e|e.to_string())?
 }
-
-fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
-    use std::fs;
-
-    fs::create_dir_all(dst)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        if ty.is_dir() {
-            copy_dir_all(&entry.path(), &dst.join(entry.file_name()))?;
-        } else {
-            fs::copy(entry.path(), dst.join(entry.file_name()))?;
-        }
-    }
-    Ok(())
-}
-
 fn update_storage_settings_inner(
     state: State<'_, AppState>,
     custom_data_dir: Option<String>,
@@ -1086,17 +936,17 @@ fn update_storage_settings_inner(
         custom_data_dir, custom_log_dir
     ));
 
-    let next_settings = {
-        let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
-        settings.custom_data_dir = custom_data_dir;
-        settings.custom_log_dir = custom_log_dir;
-        settings.clone()
-    };
-
-    next_settings
-        .save(&state.settings_path)
-        .map_err(|error| error.to_string())?;
-
+    let log_dir = custom_log_dir.as_deref().map(str::trim).filter(|value| !value.is_empty())
+        .map(|value| crate::diagnostics::validate_log_directory(value)
+            .map(|path| path.to_string_lossy().into_owned()).map_err(|error| format!("日志目录不可用: {error:#}")))
+        .transpose()?;
+    let mut settings = state.settings.lock().map_err(|error| error.to_string())?;
+    let mut next_settings = settings.clone();
+    next_settings.custom_data_dir = custom_data_dir;
+    next_settings.custom_log_dir = log_dir;
+    // The running configuration must not change when persistence fails.
+    next_settings.save(&state.settings_path).map_err(|error| error.to_string())?;
+    *settings = next_settings.clone();
     Ok(next_settings)
 }
 
@@ -1959,22 +1809,19 @@ mod tests {
             .expect("enqueue valid path");
 
         mutate_and_cleanup_blobs(&repository, &store, |_| Ok(()))
-            .expect_err("invalid cleanup path must be reported");
+            .expect("invalid cleanup paths are quarantined without blocking good work");
 
         assert!(outside_path.exists());
         assert!(!valid_path.exists());
         assert!(!valid_thumbnail.exists());
-        assert_eq!(
+        assert!(
             repository
                 .lock()
                 .expect("repository lock")
                 .pending_cleanup_paths()
-                .expect("remaining queue"),
-            vec![
-                outside_path.clone(),
-                crate::blobs::thumbnail_path_for(&outside_path),
-            ]
+                .expect("remaining queue").is_empty()
         );
+        assert_eq!(repository.lock().unwrap().quarantined_cleanup_count().unwrap(), 2);
         drop(repository);
         drop(store);
         std::fs::remove_dir_all(root).expect("cleanup");
@@ -2622,6 +2469,21 @@ mod tests {
 
         assert!(result.is_err());
         let _ = std::fs::remove_dir_all(Path::new(&temp));
+    }
+
+    #[test]
+    fn security_migration_rejects_nonempty_destination() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("migration-security-{}", uuid::Uuid::new_v4()));
+        let source = root.join("source");
+        let target = root.join("target");
+        fs::create_dir_all(&source).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("important.txt"), "keep").unwrap();
+        let result = validate_migration_paths(&source, &target);
+        assert_eq!(fs::read_to_string(target.join("important.txt")).unwrap(), "keep");
+        fs::remove_dir_all(&root).unwrap();
+        assert!(result.is_err(), "migration must never overwrite an existing directory");
     }
 }
 

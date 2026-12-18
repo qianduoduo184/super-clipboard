@@ -1914,10 +1914,35 @@ impl ClipboardRepository {
     }
 
     pub fn complete_cleanup_path(&self, path: &Path) -> anyhow::Result<()> {
-        self.conn.execute(
+        let transaction = self.conn.unchecked_transaction()?;
+        transaction.execute("DELETE FROM blob_cleanup_failures WHERE path=?1", params![path.to_string_lossy()])?;
+        transaction.execute(
             "DELETE FROM blob_cleanup_queue WHERE path = ?1",
             params![path.to_string_lossy()],
         )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub fn record_cleanup_failure(&self, path: &Path, reason: &str, unsafe_path: bool) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("INSERT INTO blob_cleanup_failures VALUES(?1,?2,1,?3,?4) ON CONFLICT(path) DO UPDATE SET reason=excluded.reason, attempts=attempts+1, quarantined=max(quarantined,excluded.quarantined), last_failed_at=excluded.last_failed_at",
+            params![path.to_string_lossy(), reason, unsafe_path, Utc::now().timestamp_micros()])?;
+        tx.execute("UPDATE blob_cleanup_failures SET quarantined=1 WHERE path=?1 AND attempts>=3", params![path.to_string_lossy()])?;
+        tx.execute("DELETE FROM blob_cleanup_queue WHERE path=?1 AND EXISTS(SELECT 1 FROM blob_cleanup_failures WHERE path=?1 AND quarantined=1)", params![path.to_string_lossy()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn quarantined_cleanup_count(&self) -> anyhow::Result<u64> {
+        Ok(self.conn.query_row("SELECT count(*) FROM blob_cleanup_failures WHERE quarantined=1", [], |r|r.get(0))?)
+    }
+
+    pub fn retry_quarantined_cleanup(&self) -> anyhow::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("INSERT OR IGNORE INTO blob_cleanup_queue SELECT path,last_failed_at FROM blob_cleanup_failures WHERE quarantined=1", [])?;
+        tx.execute("DELETE FROM blob_cleanup_failures WHERE quarantined=1", [])?;
+        tx.commit()?;
         Ok(())
     }
 

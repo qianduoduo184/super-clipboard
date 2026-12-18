@@ -18,12 +18,47 @@ struct BackupManifest {
     version: u32,
     exported_at: String,
     item_count: usize,
+    #[serde(deserialize_with = "deserialize_bounded_items")]
     items: Vec<ClipboardItem>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     features: Option<crate::productivity::metadata::FeatureBackup>,
 }
 
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_LEGACY_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_BACKUP_ITEMS: usize = 100_000;
+const MAX_IMPORT_IMAGE_BYTES: u64 = crate::storage::capacity::MAX_IMAGE_ALLOCATION + 14;
+const MAX_IMPORT_UNCOMPRESSED_BYTES: u64 = crate::storage::capacity::MANAGED_BLOB_QUOTA + MAX_MANIFEST_BYTES;
+
+pub(crate) fn deserialize_bounded_items<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where D: Deserializer<'de>, T: Deserialize<'de> {
+    struct Items<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Items<T> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("a bounded backup array") }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut items = Vec::new();
+            while let Some(item) = seq.next_element()? {
+                if items.len() >= MAX_BACKUP_ITEMS { return Err(serde::de::Error::custom("backup item count exceeds 100000 limit")); }
+                items.push(item);
+            }
+            Ok(items)
+        }
+    }
+    deserializer.deserialize_seq(Items(std::marker::PhantomData))
+}
+
+pub(crate) fn cleanup_interrupted_imports(root: &Path) -> anyhow::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.strip_prefix(".legacy-import-").and_then(|s|s.strip_suffix(".zip"))
+            .is_some_and(|id|uuid::Uuid::parse_str(id).is_ok()) && entry.file_type()?.is_file() {
+            fs::remove_file(entry.path()).context("remove interrupted plaintext legacy import")?;
+        }
+    }
+    Ok(())
+}
 const MAX_LEGACY_PATH_BYTES: usize = 1024;
 // Base64 may expand the 5 GiB managed blob quota by 4/3. Reserve one more
 // managed quota for item text and JSON structure without imposing a 64 MiB cap.
@@ -748,7 +783,8 @@ fn import_legacy_backup_as_zip(
     blob_store: &ImageBlobStore,
     safety_backup_dir: &Path,
 ) -> anyhow::Result<ImportResult> {
-    let backup: crate::commands::BackupData = serde_json::from_reader(file)
+    anyhow::ensure!(file.metadata()?.len() <= MAX_LEGACY_IMPORT_BYTES, "legacy backup exceeds 256 MiB resource limit");
+    let backup: crate::commands::BackupData = serde_json::from_reader(file.take(MAX_LEGACY_IMPORT_BYTES + 1))
         .with_context(|| format!("parse legacy backup {}", path.display()))?;
     anyhow::ensure!(
         backup.metadata.version == "1.0",
@@ -783,13 +819,14 @@ fn import_legacy_backup_as_zip(
                     .ok_or_else(|| {
                         anyhow::anyhow!("legacy image item {} is missing blob", item.id)
                     })?;
+                anyhow::ensure!(blob.data_base64.len() as u64 <= MAX_IMPORT_IMAGE_BYTES.div_ceil(3) * 4, "legacy image exceeds 100 MiB resource limit");
                 let bmp = base64::Engine::decode(
                     &base64::engine::general_purpose::STANDARD,
                     &blob.data_base64,
                 )
                 .with_context(|| format!("decode legacy image blob {filename}"))?;
                 anyhow::ensure!(
-                    bmp.len() >= 14 && &bmp[..2] == b"BM",
+                    bmp.len() >= 14 && bmp.len() as u64 <= MAX_IMPORT_IMAGE_BYTES && &bmp[..2] == b"BM",
                     "legacy blob {filename} is not a BMP"
                 );
                 let staged =
@@ -935,9 +972,15 @@ fn import_zip_backup_from_path(
     let mut archive = zip::ZipArchive::new(file).context("parse ZIP backup")?;
     anyhow::ensure!(!archive.is_empty(), "ZIP backup is empty");
     let mut entry_names = HashSet::new();
+    let mut unpacked = 0u64;
+    let mut image_entries = 0u64;
     for index in 0..archive.len() {
         let entry = archive.by_index(index)?;
         let name = entry.name().to_string();
+        let limit = if name == "manifest.json" { MAX_MANIFEST_BYTES } else { image_entries += 1; MAX_IMPORT_IMAGE_BYTES };
+        anyhow::ensure!(entry.size() <= limit, "backup ZIP entry exceeds resource limit: {name}");
+        unpacked = unpacked.checked_add(entry.size()).context("ZIP unpacked size overflow")?;
+        anyhow::ensure!(unpacked <= MAX_IMPORT_UNCOMPRESSED_BYTES, "backup ZIP cumulative resource limit exceeded");
         anyhow::ensure!(!entry.is_dir(), "backup ZIP must not contain directories");
         anyhow::ensure!(
             name == "manifest.json" || archive_blob_hash(&name).is_some(),
@@ -948,6 +991,10 @@ fn import_zip_backup_from_path(
             "duplicate ZIP entry: {name}"
         );
     }
+    // Reserve staging bytes and bounded thumbnails before reading any image data.
+    let staging_bytes = unpacked.checked_add(image_entries * crate::storage::capacity::THUMBNAIL_RESERVATION)
+        .and_then(|n|n.checked_add(crate::storage::capacity::MAX_IMAGE_ALLOCATION * 3)).context("ZIP staging size overflow")?;
+    anyhow::ensure!(blob_store.available_space()? >= staging_bytes, "insufficient free space for backup staging");
     let manifest: BackupManifest = {
         let manifest_file = archive.by_name("manifest.json")?;
         anyhow::ensure!(
@@ -998,15 +1045,15 @@ fn import_zip_backup_from_path(
             let entry = archive.by_name(archive_path)?;
             let declared_size = entry.size();
             anyhow::ensure!(
-                declared_size <= crate::storage::capacity::MANAGED_BLOB_QUOTA,
-                "backup image exceeds managed blob quota"
+                declared_size <= MAX_IMPORT_IMAGE_BYTES,
+                "backup image exceeds 100 MiB resource limit"
             );
             let capacity = usize::try_from(declared_size).context("backup image is too large")?;
             let mut bmp = Vec::new();
             bmp.try_reserve_exact(capacity)
                 .context("reserve backup image buffer")?;
             entry
-                .take(crate::storage::capacity::MANAGED_BLOB_QUOTA + 1)
+                .take(MAX_IMPORT_IMAGE_BYTES + 1)
                 .read_to_end(&mut bmp)?;
             anyhow::ensure!(
                 bmp.len() as u64 == declared_size,
@@ -1317,7 +1364,7 @@ impl Drop for TempBackup {
     }
 }
 
-fn write_backup_atomically(
+pub(crate) fn write_backup_atomically(
     target: &Path,
     write: impl FnOnce(&mut File) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
@@ -1342,7 +1389,7 @@ fn write_backup_atomically_with_installer(
     let target = parent.join(file_name);
     if let Ok(metadata) = fs::symlink_metadata(&target) {
         anyhow::ensure!(
-            metadata.file_type().is_file() && !metadata.file_type().is_symlink(),
+            metadata.file_type().is_file() && !metadata.file_type().is_symlink() && !is_reparse_point(&metadata),
             "backup target must be a regular file"
         );
     }
@@ -1620,6 +1667,73 @@ mod tests {
             "super-clipboard-backup-{label}-{}",
             uuid::Uuid::new_v4()
         ))
+    }
+
+    #[test]
+    fn security_import_rejects_oversized_legacy_before_parsing_or_staging() {
+        let root = temp_dir("security-legacy-bound");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("oversized.json");
+        let mut file = fs::File::create(&path).unwrap();
+        file.write_all(b"{").unwrap();
+        file.set_len(super::MAX_LEGACY_IMPORT_BYTES + 1).unwrap();
+        drop(file);
+        let store = crate::blobs::store::ImageBlobStore::new(root.join("blobs"), root.join("stage")).unwrap();
+        let repository = Mutex::new(ClipboardRepository::open(root.join("db.sqlite3")).unwrap());
+        let error = import_backup_from_path(&path, ImportMode::Merge, &repository, &store, &root).err().unwrap();
+        assert!(error.to_string().contains("256 MiB"), "{error:#}");
+        assert_eq!(fs::read_dir(root.join("stage")).unwrap().count(), 0);
+        assert!(repository.lock().unwrap().list_items_for_backup(1).unwrap().is_empty());
+        drop(repository);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn security_import_zip_checks_entry_and_cumulative_limits_before_staging() {
+        let root = temp_dir("security-zip-bound");
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("budget.zip");
+        let names: Vec<_> = (0..53).map(|index| format!("blobs/{index:064x}.bmp")).collect();
+        let refs: Vec<_> = names.iter().map(String::as_str).collect();
+        let store = crate::blobs::store::ImageBlobStore::new(root.join("blobs"), root.join("stage")).unwrap();
+        let repository = Mutex::new(ClipboardRepository::open(root.join("db.sqlite3")).unwrap());
+        for (count, size, message) in [(1, super::MAX_IMPORT_IMAGE_BYTES + 1, "entry exceeds"), (53, 100 * 1024 * 1024, "cumulative")] {
+            write_test_zip(&path, &serde_json::json!({}), &refs[..count]);
+            let mut bytes = fs::read(&path).unwrap();
+            let entries: Vec<_> = bytes.windows(4).enumerate().filter_map(|(offset, magic)| (magic == b"PK\x01\x02").then_some(offset)).collect();
+            for offset in entries.into_iter().skip(1) {
+                bytes[offset + 24..offset + 28].copy_from_slice(&(size as u32).to_le_bytes());
+            }
+            fs::write(&path, bytes).unwrap();
+            let error = import_backup_from_path(&path, ImportMode::Merge, &repository, &store, &root).err().unwrap();
+            assert!(error.to_string().contains(message), "{error:#}");
+            assert_eq!(fs::read_dir(root.join("stage")).unwrap().count(), 0);
+            assert!(repository.lock().unwrap().list_items_for_backup(1).unwrap().is_empty());
+        }
+        drop(repository);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn security_backup_item_deserializer_and_interrupted_cleanup_are_bounded() {
+        #[derive(serde::Deserialize)]
+        struct Bounded { #[serde(deserialize_with = "super::deserialize_bounded_items")] items: Vec<u8> }
+        let exact = format!("{{\"items\":[{}0]}}", "0,".repeat(super::MAX_BACKUP_ITEMS - 1));
+        assert_eq!(serde_json::from_str::<Bounded>(&exact).unwrap().items.len(), super::MAX_BACKUP_ITEMS);
+        let excess = format!("{{\"items\":[{}0]}}", "0,".repeat(super::MAX_BACKUP_ITEMS));
+        assert!(serde_json::from_str::<Bounded>(&excess).err().unwrap().to_string().contains("100000"));
+        let root = temp_dir("interrupted-cleanup");
+        fs::create_dir_all(&root).unwrap();
+        let temporary = root.join(format!(".legacy-import-{}.zip", uuid::Uuid::new_v4()));
+        let keep = root.join(".legacy-import-keep.zip");
+        let directory = root.join(format!(".legacy-import-{}.zip", uuid::Uuid::new_v4()));
+        fs::write(&temporary, "private temporary data").unwrap();
+        fs::write(&keep, "user backup").unwrap();
+        fs::create_dir(&directory).unwrap();
+        super::cleanup_interrupted_imports(&root).unwrap();
+        assert!(!temporary.exists());
+        assert!(keep.is_file() && directory.is_dir());
+        fs::remove_dir_all(root).unwrap();
     }
 
     fn dib32(bgra: [u8; 4]) -> Vec<u8> {

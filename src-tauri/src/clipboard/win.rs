@@ -716,9 +716,6 @@ impl Drop for ClipboardGuard {
 }
 
 fn read_unicode_text() -> Result<Option<String>> {
-    // Security: Limit maximum clipboard text size to prevent memory exhaustion attacks
-    const MAX_CLIPBOARD_TEXT_LEN: usize = 100_000_000; // 100M UTF-16 units (~200MB)
-
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT as u32) == 0 {
             return Ok(None);
@@ -727,29 +724,57 @@ fn read_unicode_text() -> Result<Option<String>> {
         if handle == Default::default() {
             return Err(anyhow!("get unicode text"));
         }
+        read_unicode_handle(handle).map(Some)
+    }
+}
+
+const MAX_CLIPBOARD_TEXT_BYTES: usize = 8 * 1024 * 1024;
+
+fn read_unicode_handle(handle: HGLOBAL) -> Result<String> {
+    unsafe {
+        let bytes = GlobalSize(handle);
+        anyhow::ensure!(bytes >= size_of::<u16>() && bytes % size_of::<u16>() == 0, "invalid clipboard UTF-16 allocation");
+        anyhow::ensure!(bytes <= MAX_CLIPBOARD_TEXT_BYTES, "clipboard text exceeds 8 MiB size limit");
         let locked = GlobalLock(handle) as *const u16;
-        if locked.is_null() {
-            return Ok(None);
-        }
+        anyhow::ensure!(!locked.is_null(), "lock clipboard Unicode text");
+        struct Unlock(HGLOBAL);
+        impl Drop for Unlock { fn drop(&mut self) { unsafe { GlobalUnlock(self.0); } } }
+        let _unlock = Unlock(handle);
+        // Only construct a slice over the allocation actually returned by Windows.
+        let units = std::slice::from_raw_parts(locked, bytes / size_of::<u16>());
+        let len = units.iter().position(|&unit| unit == 0).ok_or_else(|| anyhow!("clipboard Unicode text is not NUL terminated"))?;
+        Ok(String::from_utf16_lossy(&units[..len]))
+    }
+}
 
-        let mut len = 0;
-        while len < MAX_CLIPBOARD_TEXT_LEN && *locked.add(len) != 0 {
-            len += 1;
-        }
-
-        if len >= MAX_CLIPBOARD_TEXT_LEN {
+#[cfg(test)]
+mod text_boundary_security_tests {
+    use super::*;
+    #[test]
+    fn security_unicode_read_is_bounded_by_the_actual_global_allocation() {
+        unsafe {
+            let handle = GlobalAlloc(GMEM_MOVEABLE, 4);
+            assert!(!handle.is_null());
+            let bytes = GlobalSize(handle);
+            let pointer = GlobalLock(handle) as *mut u16;
+            std::slice::from_raw_parts_mut(pointer, bytes / 2).fill(65);
             GlobalUnlock(handle);
-            crate::diagnostics::warn(format!(
-                "clipboard: text exceeds size limit ({} UTF-16 units)",
-                MAX_CLIPBOARD_TEXT_LEN
-            ));
-            return Err(anyhow!("clipboard text exceeds maximum size limit"));
+            assert!(read_unicode_handle(handle).unwrap_err().to_string().contains("NUL"));
+            let pointer = GlobalLock(handle) as *mut u16;
+            *pointer.add(bytes / 2 - 1) = 0;
+            GlobalUnlock(handle);
+            assert_eq!(read_unicode_handle(handle).unwrap(), "A".repeat(bytes / 2 - 1));
+            GlobalFree(handle);
         }
-
-        let slice = std::slice::from_raw_parts(locked, len);
-        let value = String::from_utf16_lossy(slice);
-        GlobalUnlock(handle);
-        Ok(Some(value))
+    }
+    #[test]
+    fn security_unicode_allocation_limit_is_checked_before_locking() {
+        unsafe {
+            let handle = GlobalAlloc(GMEM_MOVEABLE, MAX_CLIPBOARD_TEXT_BYTES + 2);
+            assert!(!handle.is_null());
+            assert!(read_unicode_handle(handle).unwrap_err().to_string().contains("size limit"));
+            GlobalFree(handle);
+        }
     }
 }
 

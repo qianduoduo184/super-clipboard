@@ -526,14 +526,15 @@ pub async fn sync_now(
         let packets = match request.transport.as_str() {
             "webdav" => crate::productivity::sync::webdav(&request, &packet),
             "mqtt" => crate::productivity::sync::mqtt(&request, &packet),
-            "lan" => crate::productivity::sync::lan_receive(&request.endpoint).map(|p| vec![p]),
+            "lan" => crate::productivity::sync::lan_receive(&request.endpoint).map(|p| crate::productivity::sync::SyncBatch {packets: vec![p], rejected: 0}),
             _ => return Err("未知同步方式".into()),
         }
         .map_err(|e| e.to_string())?;
         let mut report = crate::productivity::sync::SyncReport::default();
+        report.failed = packets.rejected;
         let r = s.repository.lock().map_err(|e| e.to_string())?;
-        for packet in packets {
-            let result = r.merge_packet(packet).map_err(|e| e.to_string())?;
+        for packet in packets.packets {
+            let result = match r.merge_packet(packet) {Ok(result) => result, Err(_) => {report.failed += 1; continue;}};
             report.imported += result.imported;
             report.deleted += result.deleted;
             report.skipped += result.skipped;
@@ -675,7 +676,7 @@ pub async fn export_portable(app: AppHandle) -> Result<String, String> {
             .map_err(|e| e.to_string())?
             .join("file-search");
         if resource.is_dir() {
-            copy_dir_all(&resource, &root.join("file-search")).map_err(|e| e.to_string())?;
+            crate::system::migration::copy_to_empty_directory(&resource, &root.join("file-search"), false).map_err(|e| e.to_string())?;
         }
         std::fs::write(root.join("portable.flag"), b"portable-v1").map_err(|e| e.to_string())?;
         Ok(root.to_string_lossy().into())

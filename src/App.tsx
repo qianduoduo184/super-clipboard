@@ -39,6 +39,8 @@ import TextPreview from './components/TextPreview';
 import {hideMainWindow, showMainWindow} from './lib/main-window';
 import WorkspaceHeader from './components/WorkspaceHeader';
 import WorkspaceSearch from './components/WorkspaceSearch';
+import {WorkspaceTypes, WorkspaceScope, WorkspaceResultsToolbar, WorkspaceSplitPane, WorkspaceRowContent, WorkspaceDetails, WorkspaceActionBar, WorkspaceStatusBar, WorkspaceState} from './components/WorkspaceLayout';
+import {workspaceRowHeight, searchFields, updateSearchFields, type WorkspaceDensity} from './lib/workspace-model';
 import ProductivityPanel from './features/productivity/ProductivityPanel';
 import {applyProductivityOptions,maskPreview,numberPasteIndex} from './lib/productivity';
 import {defaultOptions,type ProductivitySettings} from './features/productivity/types';
@@ -148,8 +150,6 @@ const seedItems: ClipboardItem[] = [
   },
 ];
 
-const HISTORY_ITEM_HEIGHT = 66;
-const HISTORY_IMAGE_ITEM_HEIGHT = 80;
 const HISTORY_VIEWPORT_HEIGHT = 380;
 type CachedHistoryPage = {cursor: SearchCursor | null; nextCursor: SearchCursor | null; items: ClipboardItem[]};
 
@@ -216,6 +216,9 @@ export default function App() {
   const [activeFilter, setActiveFilter] = useState<FilterType>('all');
   const [recording, setRecording] = useState(true);
   const [previewEnabled, setPreviewEnabled] = useState(true);
+  const [density, setDensity] = useState<WorkspaceDensity>('compact');
+  const [favoriteOnly, setFavoriteOnly] = useState(false);
+  const [manageRows, setManageRows] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [featuresOpen,setFeaturesOpen]=useState(false);
   const featuresOpenRef=useRef(false); featuresOpenRef.current=featuresOpen;
@@ -366,8 +369,7 @@ export default function App() {
     }
   }
   const [previewPaneWidth, setPreviewPaneWidth] = useState(0.47);
-  const [isResizing, setIsResizing] = useState(false);
-  const historyListRef = useRef<HTMLDivElement | null>(null);
+    const historyListRef = useRef<HTMLDivElement | null>(null);
   const historyPagesRef = useRef<CachedHistoryPage[]>([]);
   const earlierHistoryCursorsRef = useRef<(SearchCursor | null)[]>([]);
   const retainedSelectedRef = useRef<ClipboardItem | null>(null);
@@ -391,6 +393,9 @@ export default function App() {
   useEffect(() => () => {
     if (historyScrollFrameRef.current !== null) window.cancelAnimationFrame(historyScrollFrameRef.current);
   }, []);
+  useLayoutEffect(() => {
+    if (historyVisible && historyListRef.current) historyListRef.current.scrollTop = scrollTop;
+  }, [activeView, settingsOpen, featuresOpen]);
   const detailRequestRef = useRef<DetailRequest>({ identity: null, generation: 0 });
   const historyRequestGenerationRef = useRef(0);
   const loadingMoreHistoryRef = useRef(false);
@@ -401,9 +406,8 @@ export default function App() {
   const settingsOpenRef = useRef(settingsOpen);
   settingsOpenRef.current = settingsOpen;
 
-  const filters: Array<{ key: FilterType; label: string }> = [
-    ...getVisibleFilters(navFiltersConfig),
-  ] as Array<{ key: FilterType; label: string }>;
+  const filters = getVisibleFilters(navFiltersConfig).filter(filter => filter.key !== 'favorites');
+  if (!filters.some(filter => filter.key === 'html')) filters.push({key: 'html', label: 'HTML'});
 
   const statusTone = capacityStatus.blocked || !backendAvailable
     ? 'warning'
@@ -578,7 +582,7 @@ export default function App() {
 
   useEffect(() => {
     if (!historyVisible) return;
-    const queryKey = JSON.stringify([activeFilter, debouncedQuery, refreshVersion]);
+    const queryKey = JSON.stringify([activeFilter, favoriteOnly, debouncedQuery, refreshVersion]);
     if (!historyDirtyRef.current && lastHistoryQueryRef.current === queryKey) return;
     historyDirtyRef.current = true;
     const eventRevision = historyEventRevisionRef.current;
@@ -589,7 +593,7 @@ export default function App() {
     setLoadingMoreHistory(true);
     setNextHistoryCursor(null);
 
-    searchItems(debouncedQuery, activeFilter)
+    searchItems(debouncedQuery, activeFilter, null, favoriteOnly)
       .then((page) => {
         if (ignore || historyRequestGenerationRef.current !== generation) return;
         const nextItems = page.items;
@@ -620,13 +624,13 @@ export default function App() {
         setLoadingMoreHistory(false);
         setStatusMessage('未连接 Tauri 后端，当前显示示例数据');
         const orderedSeedItems = sortItemsByUpdatedTime(seedItems);
-        setItems(filterItems(orderedSeedItems, { type: activeFilter, query: debouncedQuery }) as ClipboardItem[]);
+        setItems(filterItems(orderedSeedItems, { type: activeFilter, query: debouncedQuery }).filter(item => !favoriteOnly || item.favorite) as ClipboardItem[]);
       });
 
     return () => {
       ignore = true;
     };
-  }, [activeFilter, debouncedQuery, refreshVersion, historyVisible]);
+  }, [activeFilter, favoriteOnly, debouncedQuery, refreshVersion, historyVisible]);
 
   async function loadNextHistoryPage() {
     const cursor = nextHistoryCursor;
@@ -636,7 +640,7 @@ export default function App() {
     loadingMoreHistoryRef.current = true;
     setLoadingMoreHistory(true);
     try {
-      const page = await searchItems(debouncedQuery, activeFilter, cursor);
+      const page = await searchItems(debouncedQuery, activeFilter, cursor, favoriteOnly);
       if (historyRequestGenerationRef.current !== generation) return;
       applyHistoryPage({cursor, nextCursor: page.nextCursor, items: page.items}, 'next');
     } catch (error) {
@@ -658,7 +662,7 @@ export default function App() {
     historyPagesRef.current = result.pages;
     if (direction === 'next') earlierHistoryCursorsRef.current.push(...result.removed.map(removed => removed.cursor));
     else earlierHistoryCursorsRef.current.pop();
-    const height = (rows: ClipboardItem[]) => rows.reduce((sum, row) => sum + (row.type === 'image' ? HISTORY_IMAGE_ITEM_HEIGHT : HISTORY_ITEM_HEIGHT), 0);
+    const height = (rows: ClipboardItem[]) => rows.reduce((sum, row) => sum + workspaceRowHeight(density), 0);
     const delta = direction === 'next' ? -height(result.removed.flatMap(removed => removed.items)) : height(page.items);
     pendingHistoryScrollRef.current = Math.max(0, (historyListRef.current?.scrollTop ?? scrollTop) + delta);
     setItems(result.pages.reduce<ClipboardItem[]>((all, cached) => mergeHistoryPage(all, cached.items), []));
@@ -671,7 +675,7 @@ export default function App() {
     const generation = historyRequestGenerationRef.current;
     loadingMoreHistoryRef.current = true; setLoadingMoreHistory(true);
     try {
-      const page = await searchItems(debouncedQuery, activeFilter, cursor);
+      const page = await searchItems(debouncedQuery, activeFilter, cursor, favoriteOnly);
       if (historyRequestGenerationRef.current !== generation) return;
       applyHistoryPage({cursor, nextCursor: page.nextCursor, items: page.items}, 'previous');
     } catch (error) {
@@ -703,8 +707,8 @@ export default function App() {
   const visibleItems = useMemo(() => filterItems(items, { type: 'all', query: '' }) as ClipboardItem[], [items]);
 
   const itemHeights = useMemo(() =>
-    visibleItems.map(item => item.type === 'image' ? HISTORY_IMAGE_ITEM_HEIGHT : HISTORY_ITEM_HEIGHT),
-    [visibleItems]
+    visibleItems.map(() => workspaceRowHeight(density)),
+    [visibleItems, density]
   );
 
   const cumulativeHeights = useMemo(() => {
@@ -915,6 +919,8 @@ export default function App() {
   function handleKeyboard(event: React.KeyboardEvent<HTMLElement>) {
     if (event.key === 'Escape') {
       event.preventDefault();
+      const openMenu = event.currentTarget.querySelector<HTMLDetailsElement>('.workspace-filter-menu[open], .workspace-action-menu[open]');
+      if (openMenu) {openMenu.open = false; openMenu.querySelector('summary')?.focus(); return;}
       if (contextMenu) {
         setContextMenu(null);
       } else if (navConfigOpen) {
@@ -945,7 +951,7 @@ export default function App() {
     const quickIndex=numberPasteIndex(event);
     if(quickIndex!==null){event.preventDefault();const item=visibleItems[quickIndex];if(item) void pasteAndHideItem(item);return;}
     const target = event.target as HTMLElement;
-    if (target.closest('button, [role="separator"]') || target.tagName === 'SELECT' || (target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'checkbox')) return;
+    if (target.closest('button, details, .workspace-scope, [role="separator"]') || target.tagName === 'SELECT' || (target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'checkbox')) return;
     const ids = visibleItems.map((item) => item.id);
 
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -977,35 +983,6 @@ export default function App() {
       }
     }
   }
-
-  function handleResizeStart(event: React.MouseEvent<HTMLDivElement>) {
-    event.preventDefault();
-    setIsResizing(true);
-  }
-
-  useEffect(() => {
-    if (!isResizing) return;
-
-    function handleMouseMove(event: MouseEvent) {
-      const container = document.querySelector('.content-grid');
-      if (!container) return;
-      const rect = container.getBoundingClientRect();
-      const newWidth = Math.max(0.25, Math.min(0.75, (rect.right - event.clientX) / rect.width));
-      setPreviewPaneWidth(newWidth);
-    }
-
-    function handleMouseUp() {
-      setIsResizing(false);
-    }
-
-    document.addEventListener('mousemove', handleMouseMove);
-    document.addEventListener('mouseup', handleMouseUp);
-
-    return () => {
-      document.removeEventListener('mousemove', handleMouseMove);
-      document.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, [isResizing]);
 
   async function handleRecordingChange(nextRecording: boolean) {
     if (backendAvailable) {
@@ -1102,54 +1079,30 @@ export default function App() {
       }}
       onClick={() => setContextMenu(null)}
     >
-      <WorkspaceHeader onFeatures={()=>setFeaturesOpen(true)} view="clipboard" recording={recording} status={capacityStatus.blocked ? capacityStatus.message : recording ? statusMessage : '已暂停记录'} tone={statusTone} onViewChange={setActiveView} onRecordingChange={() => void handleRecordingChange(!recording)} onSettings={() => setSettingsOpen(true)} />
+      <WorkspaceHeader onFeatures={()=>setFeaturesOpen(true)} view="clipboard" recording={recording} status={recording ? '正在记录' : '已暂停记录'} tone={statusTone} onViewChange={setActiveView} onRecordingChange={() => void handleRecordingChange(!recording)} onSettings={() => setSettingsOpen(true)} />
       <WorkspaceSearch value={query} onChange={setQuery} label="搜索剪贴板记录" placeholder="搜索剪贴板内容或文件名" clearLabel="清空剪贴板搜索" focusRequest={workspaceFocusRequest} />
 
-      <section className="filter-row" aria-label="剪贴板类型过滤">
-        {filters.map((filter) => (
-          <button
-            key={filter.key}
-            className={[
-              activeFilter === filter.key ? 'filter-chip active' : 'filter-chip',
-              draggingFilterKey === filter.key ? 'dragging' : '',
-            ].join(' ')}
-            draggable={filter.key !== 'all'}
-            onDragStart={(event) => {
-              if (filter.key === 'all') {
-                event.preventDefault();
-                return;
-              }
-              setDraggingFilterKey(filter.key);
-              event.dataTransfer.effectAllowed = 'move';
-              event.dataTransfer.setData('text/plain', filter.key);
-            }}
-            onDragOver={(event) => {
-              if (draggingFilterKey && draggingFilterKey !== filter.key) {
-                event.preventDefault();
-                event.dataTransfer.dropEffect = 'move';
-              }
-            }}
-            onDrop={(event) => {
-              event.preventDefault();
-              if (draggingFilterKey && draggingFilterKey !== filter.key) {
-                void handleNavFilterReorder(filter.key);
-              }
-            }}
-            onDragEnd={() => setDraggingFilterKey(null)}
-            onClick={() => setActiveFilter(filter.key)}
-          >
-            {filter.label}
-          </button>
-        ))}
-        <button
-          className="filter-chip nav-config-btn"
-          title="配置导航过滤器"
-          aria-label="配置导航过滤器"
-          onClick={() => setNavConfigOpen(!navConfigOpen)}
-        >
-          <SlidersHorizontal size={16} />
-        </button>
-      </section>
+      <WorkspaceTypes label="剪贴板类型过滤" options={filters} value={activeFilter} onChange={value => setActiveFilter(value as FilterType)} optionProps={key => ({
+        draggable: key !== 'all',
+        onDragStart: event => {if (key === 'all') {event.preventDefault(); return;} setDraggingFilterKey(key); event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', key);},
+        onDragOver: event => {if (draggingFilterKey && draggingFilterKey !== key) event.preventDefault();},
+        onDrop: event => {event.preventDefault(); if (draggingFilterKey && draggingFilterKey !== key) void handleNavFilterReorder(key);},
+        onDragEnd: () => setDraggingFilterKey(null),
+      })}>
+        <button className="icon-button" title="配置导航过滤器" aria-label="配置导航过滤器" onClick={() => setNavConfigOpen(!navConfigOpen)}><SlidersHorizontal size={16} /></button>
+      </WorkspaceTypes>
+      <WorkspaceScope label="剪贴板搜索范围" onRefresh={() => setRefreshVersion(value => value + 1)} filters={
+        <form key={query} onSubmit={event => {event.preventDefault(); const form = new FormData(event.currentTarget); setQuery(updateSearchFields(query, {tag: String(form.get('tag') ?? ''), note: String(form.get('note') ?? ''), from: String(form.get('from') ?? ''), to: String(form.get('to') ?? '')})); event.currentTarget.closest('details')!.open = false;}}>
+          <label>标签<input name="tag" defaultValue={searchFields(query).tag ?? ''} /></label>
+          <label>备注<input name="note" defaultValue={searchFields(query).note ?? ''} /></label>
+          <label>记录起始日期<input name="from" type="date" defaultValue={searchFields(query).from ?? ''} /></label>
+          <label>记录结束日期<input name="to" type="date" defaultValue={searchFields(query).to ?? ''} /></label>
+          <div className="workspace-filter-actions"><button type="button" onClick={() => {setQuery(updateSearchFields(query, {app: '', tag: '', note: '', from: '', to: ''})); setFavoriteOnly(false);}}>重置</button><button type="submit">应用筛选</button></div>
+        </form>
+      }>
+        <form className="workspace-source-form" key={query} onSubmit={event => {event.preventDefault(); setQuery(updateSearchFields(query, {app: String(new FormData(event.currentTarget).get('app') ?? '')}));}}><input name="app" aria-label="剪贴板来源应用" placeholder="全部来源 · 输入应用名称" defaultValue={searchFields(query).app ?? ''} onBlur={event => {if (event.target.value !== (searchFields(query).app ?? '')) setQuery(updateSearchFields(query, {app: event.target.value}));}} /></form>
+        <button className={favoriteOnly ? 'workspace-favorite active' : 'workspace-favorite'} aria-label="仅收藏" aria-pressed={favoriteOnly} onClick={() => setFavoriteOnly(value => !value)}><Heart size={16} />收藏</button>
+      </WorkspaceScope>
 
       {navConfigOpen && (
         <div className="nav-config-overlay" onClick={() => setNavConfigOpen(false)}>
@@ -1352,12 +1305,17 @@ export default function App() {
         </div>
       )}
 
-      <section
-        className={previewEnabled ? 'content-grid' : 'content-grid no-preview'}
-        style={previewEnabled ? {
-          gridTemplateColumns: `minmax(300px, ${1 - previewPaneWidth}fr) 4px minmax(340px, ${previewPaneWidth}fr)`
-        } : undefined}
-      >
+      <WorkspaceResultsToolbar information={loadingMoreHistory ? '正在加载…' : '剪贴板记录'} sort={<select aria-label="剪贴板排序" value="manual" onChange={() => {}}><option value="manual">默认 / 手动顺序</option></select>} density={density} onDensityChange={value => {setDensity(value); if (historyListRef.current) historyListRef.current.scrollTop = 0; setScrollTop(0);}} preview={previewEnabled} onPreviewChange={value => {setPreviewEnabled(value); if (backendAvailable) void getSettings().then(settings => updateSettings({...settings, preview_enabled: value})).catch(error => setStatusMessage(getErrorMessage(error, '预览设置保存失败')));}}>
+        <button className={manageRows ? 'active' : ''} aria-pressed={manageRows} onClick={() => setManageRows(value => !value)}>管理</button>
+      </WorkspaceResultsToolbar>
+      <WorkspaceSplitPane className="content-grid" preview={previewEnabled} ratio={previewPaneWidth} onRatioChange={setPreviewPaneWidth} label="调整剪贴板预览宽度" details={selectedItem && windowVisible ? <WorkspaceDetails className="detail-pane" title={<span className="detail-record-name" title={maskPreview(getVisualPreview(selectedItem),featureOptions.mask_previews)}>{maskPreview(getVisualPreview(selectedItem),featureOptions.mask_previews)}</span>} type={getTypeLabel(selectedItem.type)} metadata={<span role="status">{selectedDetailLoadStatus.loading ? '正在加载完整内容…' : selectedDetailLoadStatus.error ?? [selectedItem.source, formatTime(selectedItem.updatedAt), selectedItem.size].filter(Boolean).join(' · ')}</span>} information={
+            <details className="workspace-information"><summary>详细信息</summary><dl><dt>类型</dt><dd>{getTypeLabel(selectedItem.type)}</dd><dt>来源应用</dt><dd>{selectedItem.source || '未知'}</dd><dt>记录时间</dt><dd>{new Date(selectedItem.updatedAt).toLocaleString()}</dd><dt>大小</dt><dd>{selectedItem.size}</dd></dl></details>
+          } actions={<WorkspaceActionBar className="detail-actions" primary={<button className="primary-action" onClick={() => void pasteSelectedItem()}><ClipboardPaste size={16} />粘贴</button>} copy={<button onClick={() => void copySelectedItem()}><Copy size={16} />仅复制</button>} more={<>
+            <button onClick={() => void togglePin(selectedItem.id)}><Pin size={16} />{selectedItem.pinned ? '取消置顶' : '置顶'}</button><button onClick={() => void toggleFavorite(selectedItem.id)}><Heart size={16} />{selectedItem.favorite ? '取消收藏' : '收藏'}</button><button onClick={() => setFeaturesOpen(true)}>编辑、标签与贴屏</button><button className="danger" onClick={() => void deleteItem(selectedItem.id)}><Trash2 size={16} />删除当前记录</button>
+          </>} />}>
+            {selectedItem.type === 'image' && detailImagePath ? <div className="image-preview"><ImagePreview url={convertFileSrc(detailImagePath)} title={getVisualPreview(selectedItem)} /></div> : <TextPreview key={selectedItem.id} className={selectedDetailLoadStatus.loading ? 'detail-content is-loading' : 'detail-content'} content={maskPreview(detailDisplayContent,featureOptions.mask_previews)} loading={selectedDetailLoadStatus.loading} />}
+          </WorkspaceDetails> : <aside className="workspace-details detail-pane"><WorkspaceState title="选择一条记录"><p>选中后可预览并快速粘贴</p></WorkspaceState></aside>}>
+        <div className={manageRows || selectedIds.size > 0 ? 'workspace-results-panel is-managing' : 'workspace-results-panel'}>
         <div
           ref={historyListRef}
           className="history-list"
@@ -1385,11 +1343,12 @@ export default function App() {
                   : selectedItem?.id === item.id
                     ? 'history-item selected'
                     : 'history-item',
+                'workspace-row',
                 draggingId === item.id ? 'dragging' : '',
                 item.type === 'image' ? 'image-row' : '',
                 selectedItem?.id === item.id ? 'current-preview' : '',
               ].join(' ')}
-              style={{ minHeight: `${itemHeight}px` }}
+              style={{ height: itemHeight, minHeight: itemHeight }}
               draggable={!isDraggingDisabled}
               onDragStart={(e) => {
                 if (!isDraggingDisabled) {
@@ -1434,7 +1393,7 @@ export default function App() {
                 setContextMenu({ x: e.clientX, y: e.clientY, item });
               }}
             >
-              <input
+              <WorkspaceRowContent management={<>              <input
                 type="checkbox"
                 className="item-checkbox"
                 aria-label={`选择记录：${maskPreview(getVisualPreview(item),featureOptions.mask_previews)}`}
@@ -1448,7 +1407,7 @@ export default function App() {
               <span className="drag-handle-icon">
                 <GripVertical size={16} />
               </span>
-              <span className={hasImageListPath ? 'type-icon image-thumb' : 'type-icon'}>
+</>} icon={<span className={hasImageListPath ? 'type-icon image-thumb' : 'type-icon'}>
                 {item.type === 'image' ? (
                   <HistoryListImage
                     thumbnailPath={item.thumbnailPath}
@@ -1457,103 +1416,30 @@ export default function App() {
                 ) : (
                   iconForType(item.type)
                 )}
-              </span>
-              <span className="item-main">
-                <span className="item-preview-line"><span className="item-preview">{maskPreview(getVisualPreview(item),featureOptions.mask_previews)}</span>
+              </span>} title={<span className="item-preview-line"><span className="item-preview">{maskPreview(getVisualPreview(item),featureOptions.mask_previews)}</span>
                 {item.tags?.slice(0,3).map(tag=><span key={tag.id} className="history-tag" style={{color:tag.color}} title={tag.name}>{tag.name}</span>)}
-                {item.notePreview&&<span className="history-note" title={maskPreview(item.notePreview,featureOptions.mask_previews)}>备注</span>}</span>
-                <span className="item-meta" title={[item.source, formatTime(item.updatedAt), item.size].filter(Boolean).join(' · ')}>
+                {item.notePreview&&<span className="history-note" title={maskPreview(item.notePreview,featureOptions.mask_previews)}>备注</span>}</span>} metadata={<span className="item-meta" title={[item.source, formatTime(item.updatedAt), item.size].filter(Boolean).join(' · ')}>
                   {[item.source, formatTime(item.updatedAt), item.size].filter(Boolean).join(' · ')}
-                </span>
-              </span>
-              <span className="item-indicators">
+                </span>} trailing={<span className="item-indicators">
                 {visibleItems.findIndex(row=>row.id===item.id)<9&&<kbd className="quick-paste-hint">Ctrl+{visibleItems.findIndex(row=>row.id===item.id)+1}</kbd>}
                 {previewEnabled && <button className="item-preview-button" aria-label={`预览记录：${maskPreview(getVisualPreview(item),featureOptions.mask_previews)}`} title="仅预览，不粘贴" onClick={(event) => {event.stopPropagation(); setSelectedId(item.id);}}><Eye size={15} /></button>}
                 {item.pinned ? <Pin className="pinned-icon" size={15} fill="currentColor" /> : null}
                 {item.favorite ? <Heart className="favorite" size={15} fill="currentColor" /> : null}
-              </span>
+              </span>} />
             </div>
           );
           })}
             </div>
           </div>
           {visibleItems.length === 0 ? (
-            <div className="empty-state">
-              <span className="empty-state-icon" aria-hidden="true"><Clipboard size={20} /></span>
-              <strong>没有匹配的剪贴板记录</strong>
-              <p>尝试调整关键词或筛选条件</p>
-            </div>
+            <WorkspaceState title="没有匹配的剪贴板记录"><p>尝试调整关键词或筛选条件</p><button onClick={() => setRefreshVersion(value => value + 1)}>重新加载</button></WorkspaceState>
           ) : null}
         </div>
 
-        {previewEnabled ? (
-          <>
-            <div
-              className={`resize-handle ${isResizing ? 'resizing' : ''}`}
-              onMouseDown={handleResizeStart}
-              role="separator" aria-label="调整剪贴板预览宽度" aria-orientation="vertical" aria-valuemin={25} aria-valuemax={75} aria-valuenow={Math.round(previewPaneWidth * 100)} tabIndex={0}
-              onKeyDown={event => {if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); event.stopPropagation(); setPreviewPaneWidth(value => event.key === 'Home' ? 0.25 : event.key === 'End' ? 0.75 : Math.max(0.25, Math.min(0.75, value + (event.key === 'ArrowLeft' ? 0.05 : -0.05))));}}
-            />
-            <aside className="detail-pane">
-            {selectedItem && windowVisible ? (
-              <>
-                <div className="detail-header">
-                  <div className="detail-heading">
-                <span className="detail-overline">当前预览 · {getTypeLabel(selectedItem.type)}</span>
-                    <strong>内容详情</strong>
-                    <span className="detail-record-name" title={maskPreview(getVisualPreview(selectedItem),featureOptions.mask_previews)}>{maskPreview(getVisualPreview(selectedItem),featureOptions.mask_previews)}</span>
-                  </div>
-                  <div className="detail-header-meta">
-                    <span className="detail-type">{getTypeLabel(selectedItem.type)}</span>
-                    <span role="status" aria-live="polite">
-                    {selectedDetailLoadStatus.loading
-                      ? '正在加载完整内容…'
-                      : selectedDetailLoadStatus.error ?? selectedItem.size}
-                    </span>
-                  </div>
-                </div>
-                {selectedItem.type === 'image' && detailImagePath ? (
-                  <div className="image-preview">
-                    <ImagePreview url={convertFileSrc(detailImagePath)} title={getVisualPreview(selectedItem)} />
-                  </div>
-                ) : (
-                  <TextPreview key={selectedItem.id}
-                    className={selectedDetailLoadStatus.loading ? 'detail-content is-loading' : 'detail-content'}
-                    content={maskPreview(detailDisplayContent,featureOptions.mask_previews)}
-                    loading={selectedDetailLoadStatus.loading}
-                  />
-                )}
-                <div className="detail-actions">
-                  <button className="primary-action" onClick={() => void pasteSelectedItem()}>
-                    <ClipboardPaste size={16} />
-                    粘贴
-                  </button>
-                  <button onClick={() => void copySelectedItem()}>
-                    <Copy size={16} />
-                    仅复制
-                  </button>
-                  <button className="detail-tool" aria-label={selectedItem.pinned ? '取消置顶' : '置顶'} aria-pressed={selectedItem.pinned} title={selectedItem.pinned ? '取消置顶' : '置顶'} onClick={() => void togglePin(selectedItem.id)}>
-                    <Pin size={16} />
-                  </button>
-                  <button className="detail-tool" aria-label={selectedItem.favorite ? '取消收藏' : '收藏'} aria-pressed={selectedItem.favorite} title={selectedItem.favorite ? '取消收藏' : '收藏'} onClick={() => void toggleFavorite(selectedItem.id)}>
-                    <Heart size={16} />
-                  </button>
-                  <button className="danger detail-tool" aria-label="删除当前记录" title="删除当前记录" onClick={() => void deleteItem(selectedItem.id)}>
-                    <Trash2 size={16} />
-                  </button>
-                </div>
-              </>
-            ) : (
-              <div className="empty-state">
-                <span className="empty-state-icon" aria-hidden="true"><Clipboard size={20} /></span>
-                <strong>选择一条记录</strong>
-                <p>选中后可预览并快速粘贴</p>
-              </div>
-            )}
-          </aside>
-          </>
-        ) : null}
-      </section>
+
+        </div>
+      </WorkspaceSplitPane>
+      <WorkspaceStatusBar message={capacityStatus.blocked ? capacityStatus.message : statusMessage} progress={<><span>已加载 {visibleItems.length} 条{nextHistoryCursor ? ' · 可继续加载' : ''}</span><span className="workspace-interaction-hint">单击粘贴 · 眼睛图标预览</span></>} />
     </main>
   );
 }

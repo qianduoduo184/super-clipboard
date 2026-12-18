@@ -47,6 +47,9 @@ impl ProductivitySettings {
         for rule in &self.paste_rules {
             rule.validate()?;
         }
+        for app in &self.excluded_apps {
+            anyhow::ensure!(!app.trim().is_empty() && app.len() <= 1024 && !app.chars().any(char::is_control), "无效应用排除项");
+        }
         anyhow::ensure!(
             (0.8..=1.4).contains(&self.scale),
             "界面缩放应在 80%～140% 之间"

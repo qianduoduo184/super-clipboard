@@ -35,6 +35,16 @@ pub struct SyncReport {
     pub imported: usize,
     pub deleted: usize,
     pub skipped: usize,
+    pub failed: usize,
+}
+#[derive(Default)]
+pub struct SyncBatch { pub packets: Vec<Packet>, pub rejected: usize }
+fn receive_snapshot(batch: &mut SyncBatch, bytes: &[u8], pass: &str, own_device: &str) {
+    match std::str::from_utf8(bytes).map_err(anyhow::Error::from).and_then(|body| decode(body, pass)) {
+        Ok(packet) if packet.device != own_device => batch.packets.push(packet),
+        Ok(_) => {},
+        Err(_) => batch.rejected += 1,
+    }
 }
 pub fn device_id(root: &Path) -> Result<String> {
     let path = root.join("device-id");
@@ -92,6 +102,8 @@ impl ClipboardRepository {
             "无效同步数据"
         );
         uuid::Uuid::parse_str(&packet.device)?;
+        let latest_allowed = chrono::Utc::now().timestamp_micros().saturating_add(5 * 60 * 1_000_000);
+        ensure!(packet.tombstones.iter().all(|t| !t.id.is_empty() && t.id.len() <= 200 && t.modified_at > 0 && t.modified_at <= latest_allowed), "无效或未来时间的删除记录");
         for record in &packet.records {
             let i = &record.item;
             ensure!(
@@ -110,8 +122,8 @@ impl ClipboardRepository {
             );
             ensure!(
                 record.metadata.item_id == i.id
-                    && i.updated_at > 0
-                    && record.metadata.modified_at >= 0,
+                    && !i.id.is_empty() && i.updated_at > 0 && i.updated_at <= latest_allowed
+                    && record.metadata.modified_at >= 0 && record.metadata.modified_at <= latest_allowed,
                 "同步元数据无效"
             );
         }
@@ -132,7 +144,10 @@ impl ClipboardRepository {
             }
         }
         for record in packet.records {
-            let i = record.item;
+            let mut i = record.item;
+            // Do not trust a remote hash to collide with unrelated local records.
+            let draft = crate::clipboard::types::ClipboardItemDraft {item_type: if i.item_type == "html" {crate::clipboard::types::ClipboardItemType::Html} else {crate::clipboard::types::ClipboardItemType::Text}, content: i.content.clone(), content_path: None, content_hash: None, preview: String::new(), source_app: None, size_bytes: 0};
+            i.hash = draft.stable_hash();
             let meta = record.metadata;
             let old_meta = self.metadata(&i.id)?;
             // Older clients may publish decrypted records with sensitive tags. Skip the
@@ -208,23 +223,38 @@ impl ClipboardRepository {
         Ok(report)
     }
 }
-fn sync_key(pass: &str) -> Result<zeroize::Zeroizing<[u8; 32]>> {
+fn sync_key(pass: &str, salt: &[u8]) -> Result<zeroize::Zeroizing<[u8; 32]>> {
     ensure!(
-        pass.len() >= 10 && pass.len() <= 1024,
+        pass.chars().count() >= 10 && pass.len() <= 1024,
         "同步口令至少 10 字符"
     );
-    Ok(security::derive(pass, b"super-clipboard/sync/v1"))
+    let mut context = b"super-clipboard/sync/v2/".to_vec();
+    context.extend_from_slice(salt);
+    Ok(security::derive(pass, &context))
 }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SyncEnvelope { version: u8, salt: String, payload: String }
 pub fn encode(packet: &Packet, pass: &str) -> Result<String> {
-    security::seal(&*sync_key(pass)?, &serde_json::to_vec(packet)?, b"sync/v1")
+    use ring::rand::{SecureRandom, SystemRandom};
+    use base64::Engine;
+    let mut salt = [0u8; 16];
+    SystemRandom::new().fill(&mut salt).map_err(|_|anyhow::anyhow!("随机源不可用"))?;
+    let bytes = zeroize::Zeroizing::new(serde_json::to_vec(packet)?);
+    ensure!(bytes.len() <= MAX_PACKET / 2, "同步数据超过 8 MiB");
+    let payload = security::seal(&*sync_key(pass, &salt)?, &bytes, b"sync/v2")?;
+    Ok(serde_json::to_string(&SyncEnvelope {version: 2, salt: base64::engine::general_purpose::STANDARD.encode(salt), payload})?)
 }
 pub fn decode(payload: &str, pass: &str) -> Result<Packet> {
+    use base64::Engine;
     ensure!(payload.len() <= MAX_PACKET, "同步消息过大");
-    Ok(serde_json::from_slice(&security::open(
-        &*sync_key(pass)?,
-        payload,
-        b"sync/v1",
-    )?)?)
+    let envelope: SyncEnvelope = serde_json::from_str(payload).map_err(|_|anyhow::anyhow!("同步格式已升级，请升级双方应用"))?;
+    ensure!(envelope.version == 2 && envelope.salt.len() <= 24, "无效同步封装版本或盐");
+    let salt = base64::engine::general_purpose::STANDARD.decode(&envelope.salt)?;
+    ensure!(salt.len() == 16, "无效同步盐长度");
+    let bytes = zeroize::Zeroizing::new(security::open(&*sync_key(pass, &salt)?, &envelope.payload, b"sync/v2")?);
+    ensure!(bytes.len() <= MAX_PACKET / 2, "解密同步数据超过 8 MiB");
+    Ok(serde_json::from_slice(&bytes)?)
 }
 
 #[derive(Deserialize)]
@@ -236,19 +266,21 @@ pub struct SyncRequest {
     pub passphrase: String,
     pub topic: Option<String>,
 }
-pub fn webdav(request: &SyncRequest, packet: &Packet) -> Result<Vec<Packet>> {
+pub fn webdav(request: &SyncRequest, packet: &Packet) -> Result<SyncBatch> {
     let mut base = reqwest::Url::parse(&request.endpoint)?;
     ensure!(
-        matches!(base.scheme(), "http" | "https")
+        base.scheme() == "https"
             && base.host_str().is_some()
+            && base.username().is_empty() && base.password().is_none()
             && base.query().is_none()
             && base.fragment().is_none(),
-        "请输入 WebDAV 目录 URL"
+        "WebDAV 必须使用 HTTPS 目录地址，凭据请单独填写"
     );
     if !base.path().ends_with('/') {
         base.set_path(&format!("{}/", base.path()));
     }
     let client = reqwest::blocking::Client::builder()
+        .min_tls_version(reqwest::tls::Version::TLS_1_2)
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
@@ -303,31 +335,42 @@ pub fn webdav(request: &SyncRequest, packet: &Packet) -> Result<Vec<Packet>> {
         }
     }
     ensure!(hrefs.len() <= 100, "同步设备最多 100 个");
-    let mut packets = vec![];
+    let mut batch = SyncBatch::default();
+    let started = std::time::Instant::now();
+    let mut received = 0usize;
     for href in hrefs {
-        let url = base.join(&href)?;
+        let url = match base.join(&href) { Ok(url) => url, Err(_) => {batch.rejected += 1; continue;} };
         if url.origin() != base.origin()
+            || !url.username().is_empty() || url.password().is_some() || url.query().is_some() || url.fragment().is_some()
             || !url.path().starts_with(base.path())
             || !url.path().ends_with(".scx")
             || url == destination
         {
             continue;
         }
-        let response = auth(client.get(url)).send()?.error_for_status()?;
-        let mut body = String::new();
-        response
+        ensure!(started.elapsed() < Duration::from_secs(60), "WebDAV 同步时间上限已到达");
+        let response = match auth(client.get(url)).send().and_then(|r|r.error_for_status()) {
+            Ok(response) => response,
+            Err(_) => {batch.rejected += 1; continue;}
+        };
+        let mut body = Vec::new();
+        let read_result = response
             .take((MAX_PACKET + 1) as u64)
-            .read_to_string(&mut body)?;
-        packets.push(decode(&body, &request.passphrase)?);
+            .read_to_end(&mut body);
+        received = received.saturating_add(body.len());
+        ensure!(received <= 64 * 1024 * 1024, "WebDAV 累计接收超过 64 MiB");
+        if read_result.is_err() {batch.rejected += 1; continue;}
+        receive_snapshot(&mut batch, &body, &request.passphrase, &packet.device);
     }
-    Ok(packets)
+    Ok(batch)
 }
-pub fn mqtt(request: &SyncRequest, packet: &Packet) -> Result<Vec<Packet>> {
+pub fn mqtt(request: &SyncRequest, packet: &Packet) -> Result<SyncBatch> {
     use rumqttc::{Client, Event, MqttOptions, Packet as MqttPacket, QoS};
     let url = reqwest::Url::parse(&request.endpoint)?;
     ensure!(
-        url.scheme() == "mqtt",
-        "MQTT 地址格式 mqtt://主机:1883（消息内容仍端到端加密）"
+        url.scheme() == "mqtts" && url.host_str().is_some() && url.username().is_empty() && url.password().is_none()
+            && matches!(url.path(), "" | "/") && url.query().is_none() && url.fragment().is_none(),
+        "MQTT 必须使用 TLS 地址 mqtts://主机:8883，凭据请单独填写"
     );
     let topic = request.topic.as_deref().unwrap_or("super-clipboard");
     ensure!(
@@ -338,9 +381,11 @@ pub fn mqtt(request: &SyncRequest, packet: &Packet) -> Result<Vec<Packet>> {
         format!("sc-{}", packet.device),
         url.host_str()
             .ok_or_else(|| anyhow::anyhow!("缺少 MQTT 主机"))?,
-        url.port().unwrap_or(1883),
+        url.port().unwrap_or(8883),
     );
     options
+        .set_transport(rumqttc::Transport::tls_with_config(rumqttc::tokio_native_tls::native_tls::TlsConnector::builder()
+            .min_protocol_version(Some(rumqttc::tokio_native_tls::native_tls::Protocol::Tlsv12)).build()?.into()))
         .set_keep_alive(Duration::from_secs(10))
         .set_max_packet_size(MAX_PACKET, MAX_PACKET);
     if let Some(user) = &request.username {
@@ -355,16 +400,13 @@ pub fn mqtt(request: &SyncRequest, packet: &Packet) -> Result<Vec<Packet>> {
         encode(packet, &request.passphrase)?,
     )?;
     let started = std::time::Instant::now();
-    let mut packets = vec![];
+    let mut batch = SyncBatch::default();
     let mut acknowledged = false;
     while started.elapsed() < Duration::from_secs(5) {
         match connection.recv_timeout(Duration::from_millis(400)) {
             Ok(Ok(Event::Incoming(MqttPacket::Publish(p)))) => {
-                ensure!(packets.len() < 100, "同步设备过多");
-                let decoded = decode(std::str::from_utf8(&p.payload)?, &request.passphrase)?;
-                if decoded.device != packet.device {
-                    packets.push(decoded);
-                }
+                ensure!(batch.packets.len() + batch.rejected < 100, "同步设备过多");
+                receive_snapshot(&mut batch, &p.payload, &request.passphrase, &packet.device);
             }
             Ok(Ok(Event::Incoming(MqttPacket::PubAck(_)))) => acknowledged = true,
             Ok(Err(e)) => return Err(e.into()),
@@ -373,7 +415,7 @@ pub fn mqtt(request: &SyncRequest, packet: &Packet) -> Result<Vec<Packet>> {
     }
     ensure!(acknowledged, "MQTT 发布未确认，请重试");
     let _ = client.disconnect();
-    Ok(packets)
+    Ok(batch)
 }
 #[derive(Serialize)]
 pub struct LanOffer {
@@ -503,6 +545,75 @@ pub fn lan_receive(address: &str) -> Result<Packet> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn security_sync_bad_snapshots_do_not_block_healthy_peers() {
+        let packet = Packet {version: 1, device: uuid::Uuid::new_v4().to_string(), records: vec![], tombstones: vec![]};
+        let own = uuid::Uuid::new_v4().to_string();
+        let encoded = encode(&packet, "long password").unwrap();
+        let mut batch = SyncBatch::default();
+        receive_snapshot(&mut batch, &[0xff], "long password", &own);
+        receive_snapshot(&mut batch, b"corrupt snapshot", "long password", &own);
+        receive_snapshot(&mut batch, encoded.as_bytes(), "long password", &own);
+        assert_eq!(batch.rejected, 2);
+        assert_eq!(batch.packets.len(), 1);
+        assert_eq!(batch.packets[0].device, packet.device);
+        receive_snapshot(&mut batch, encoded.as_bytes(), "long password", &packet.device);
+        assert_eq!(batch.packets.len(), 1);
+    }
+
+    #[test]
+    fn security_sync_rejects_tampered_salt_version_and_legacy_envelopes() {
+        let packet = Packet {version: 1, device: uuid::Uuid::new_v4().to_string(), records: vec![], tombstones: vec![]};
+        let payload = encode(&packet, "long password").unwrap();
+        let mut envelope: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        envelope["salt"] = serde_json::json!("AAAAAAAAAAAAAAAAAAAAAA==");
+        assert!(decode(&envelope.to_string(), "long password").is_err());
+        envelope = serde_json::from_str(&payload).unwrap();
+        envelope["version"] = serde_json::json!(1);
+        assert!(decode(&envelope.to_string(), "long password").is_err());
+        assert!(decode(envelope["payload"].as_str().unwrap(), "long password").is_err());
+        envelope = serde_json::from_str(&payload).unwrap();
+        envelope["payload"] = serde_json::json!("corrupt ciphertext");
+        assert!(decode(&envelope.to_string(), "long password").is_err());
+    }
+
+    #[test]
+    fn security_sync_recomputes_remote_hash_and_rejects_future_deletions_atomically() {
+        let a = repository(); let b = repository();
+        let remote = item(&a, "remote content");
+        let local = item(&b, "unrelated local content");
+        let mut packet = a.sync_packet(uuid::Uuid::new_v4().to_string()).unwrap();
+        packet.records[0].item.hash = local.hash.clone();
+        assert_eq!(b.merge_packet(packet.clone()).unwrap().imported, 1);
+        assert_eq!(b.get_item(&remote.id).unwrap().unwrap().hash, remote.hash);
+        assert_eq!(b.get_item(&local.id).unwrap().unwrap().content, local.content);
+        let now = chrono::Utc::now().timestamp_micros();
+        packet.tombstones = vec![Tombstone {id: remote.id.clone(), modified_at: now}, Tombstone {id: local.id.clone(), modified_at: now + 10 * 60 * 1_000_000}];
+        assert!(b.merge_packet(packet).is_err());
+        assert!(b.get_item(&remote.id).unwrap().is_some() && b.get_item(&local.id).unwrap().is_some());
+        assert!(b.sync_packet(uuid::Uuid::new_v4().to_string()).unwrap().tombstones.is_empty());
+    }
+
+    #[test]
+    fn security_plaintext_transports_are_rejected_before_connecting() {
+        let packet = Packet {version: 1, device: uuid::Uuid::new_v4().to_string(), records: vec![], tombstones: vec![]};
+        let mut request = SyncRequest {transport: "webdav".into(), endpoint: "http://127.0.0.1:9/".into(), username: Some("user".into()), password: Some("secret".into()), passphrase: "long password".into(), topic: None};
+        let error = webdav(&request, &packet).err().unwrap().to_string();
+        assert!(error.contains("HTTPS"), "unexpected error: {error}");
+        request.endpoint = "mqtt://127.0.0.1:9".into();
+        let error = mqtt(&request, &packet).err().unwrap().to_string();
+        assert!(error.contains("TLS"), "unexpected error: {error}");
+    }
+
+    #[test]
+    fn security_sync_envelopes_have_random_per_message_salts() {
+        let packet = Packet {version: 1, device: uuid::Uuid::new_v4().to_string(), records: vec![], tombstones: vec![]};
+        let a: serde_json::Value = serde_json::from_str(&encode(&packet, "long password").unwrap()).expect("versioned sync envelope");
+        let b: serde_json::Value = serde_json::from_str(&encode(&packet, "long password").unwrap()).unwrap();
+        assert_eq!(a["version"], 2);
+        assert_ne!(a["salt"], b["salt"]);
+    }
     #[test]
     fn actual_lan_offer_accepts_http_client_and_authenticates_snapshot() {
         let a = repository();

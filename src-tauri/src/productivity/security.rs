@@ -105,21 +105,21 @@ pub fn seal(key: &[u8; 32], bytes: &[u8], context: &[u8]) -> Result<String> {
             .map_err(|_| anyhow::anyhow!("加密密钥无效"))?,
     );
     let nonce = random::<12>()?;
-    let mut data = bytes.to_vec();
+    let mut data = Zeroizing::new(bytes.to_vec());
     cipher
         .seal_in_place_append_tag(
             aead::Nonce::assume_unique_for_key(nonce),
             aead::Aad::from(context),
-            &mut data,
+            &mut *data,
         )
         .map_err(|_| anyhow::anyhow!("加密失败"))?;
     let mut output = nonce.to_vec();
-    output.extend(data);
+    output.extend_from_slice(&data);
     Ok(STANDARD.encode(output))
 }
 pub fn open(key: &[u8; 32], payload: &str, context: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     ensure!(payload.len() <= 100_000_000, "加密数据过大");
-    let mut bytes = STANDARD.decode(payload)?;
+    let mut bytes = Zeroizing::new(STANDARD.decode(payload)?);
     ensure!(bytes.len() >= 28, "加密数据不完整");
     let nonce: [u8; 12] = bytes[..12].try_into()?;
     let cipher = aead::LessSafeKey::new(

@@ -23,13 +23,12 @@ pub fn install_panic_hook() {
     }));
 }
 
-pub fn init(app_data: &Path) -> anyhow::Result<PathBuf> {
-    let log_dir = app_data.join("logs");
-    fs::create_dir_all(&log_dir)?;
-    let path = log_dir.join("super-clipboard.log");
-    if LOGGER.get().is_none() {
-        let _ = LOGGER.set(BufferedLogger::start(path.clone(), MAX_LOG_BYTES, LOG_GENERATIONS)?);
+pub fn init(app_data: &Path, custom_log_dir: Option<&str>) -> anyhow::Result<PathBuf> {
+    if let Some(path) = LOG_PATH.get() {
+        return Ok(path.clone());
     }
+    let (logger, path, fallback) = start_logger(app_data, custom_log_dir)?;
+    let _ = LOGGER.set(logger);
     let _ = LOG_PATH.set(path.clone());
 
     info("============================================================");
@@ -40,8 +39,38 @@ pub fn init(app_data: &Path) -> anyhow::Result<PathBuf> {
     ));
     info(format!("app_data_dir={}", app_data.display()));
     info(format!("log_path={}", path.display()));
+    if let Some(message) = fallback {
+        warn(message);
+    }
 
     Ok(path)
+}
+
+pub fn validate_log_directory(value: &str) -> anyhow::Result<PathBuf> {
+    let directory = PathBuf::from(value.trim());
+    anyhow::ensure!(directory.is_absolute(), "日志目录必须为绝对路径");
+    fs::create_dir_all(&directory)?;
+    // Check the actual destination file as well as the directory permissions.
+    OpenOptions::new().create(true).append(true).open(directory.join("super-clipboard.log"))?;
+    Ok(directory)
+}
+
+fn start_logger(app_data: &Path, custom_log_dir: Option<&str>) -> anyhow::Result<(BufferedLogger, PathBuf, Option<String>)> {
+    let custom = custom_log_dir.map(str::trim).filter(|value| !value.is_empty());
+    let start = |directory: &Path| -> anyhow::Result<(BufferedLogger, PathBuf)> {
+        fs::create_dir_all(directory)?;
+        let path = directory.join("super-clipboard.log");
+        Ok((BufferedLogger::start(path.clone(), MAX_LOG_BYTES, LOG_GENERATIONS)?, path))
+    };
+    let mut fallback = None;
+    if let Some(value) = custom {
+        match validate_log_directory(value).and_then(|directory| start(&directory)) {
+            Ok((logger, path)) => return Ok((logger, path, None)),
+            Err(error) => fallback = Some(format!("自定义日志目录不可用，已回退默认目录: {value}: {error:#}")),
+        }
+    }
+    let (logger, path) = start(&app_data.join("logs"))?;
+    Ok((logger, path, fallback))
 }
 
 pub fn log_path() -> Option<PathBuf> {
@@ -277,6 +306,40 @@ mod tests {
     use std::fs;
 
     use super::{generation_path, write_line_to_path, MAX_LOG_BYTES};
+
+    #[test]
+    fn startup_uses_custom_log_directory_and_writes_there() {
+        let root = std::env::temp_dir().join(format!("clipboard-log-path-{}", uuid::Uuid::new_v4()));
+        let custom = root.join("自定义 日志");
+        let (logger, path, fallback) = super::start_logger(&root.join("data"), Some(custom.to_str().unwrap())).unwrap();
+        assert_eq!(path, custom.join("super-clipboard.log"));
+        assert!(fallback.is_none());
+        logger.enqueue("WARN", "custom destination\n".into());
+        assert!(logger.flush());
+        drop(logger);
+        assert!(fs::read_to_string(&path).unwrap().contains("custom destination"));
+        assert!(!root.join("data/logs").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn invalid_custom_log_directory_falls_back_without_losing_diagnostics() {
+        let root = std::env::temp_dir().join(format!("clipboard-log-fallback-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let occupied = root.join("not-a-directory");
+        fs::write(&occupied, b"keep").unwrap();
+        for custom in [Some(occupied.to_str().unwrap()), Some("relative-path"), None, Some("  ")] {
+            let (logger, path, fallback) = super::start_logger(&root, custom).unwrap();
+            assert_eq!(path, root.join("logs/super-clipboard.log"));
+            assert_eq!(fallback.is_some(), custom.is_some_and(|value| !value.trim().is_empty()));
+            logger.enqueue("WARN", "fallback destination\n".into());
+            assert!(logger.flush());
+            drop(logger);
+            assert!(fs::read_to_string(&path).unwrap().contains("fallback destination"));
+        }
+        assert_eq!(fs::read(&occupied).unwrap(), b"keep");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn logger_flush_barrier_preserves_order_and_rotation() {

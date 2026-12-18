@@ -324,67 +324,8 @@ fn prepare_canonical_images(
 }
 
 fn cleanup_pending(repository: &Mutex<ClipboardRepository>, blob_dir: &Path) -> anyhow::Result<()> {
-    let (pending_paths, active_paths) = {
-        let repository = repository_lock(repository)?;
-        (
-            repository.pending_cleanup_paths()?,
-            repository.active_blob_paths()?,
-        )
-    };
-    let mut active_identities = HashSet::new();
-    for path in active_paths {
-        let thumbnail = crate::blobs::thumbnail_path_for(&path);
-        for active_path in [path, thumbnail] {
-            active_identities.insert(managed_path_identity(blob_dir, &active_path)?);
-        }
-    }
-    let mut first_error = None;
-    for path in pending_paths {
-        let result = (|| {
-            ensure!(
-                path.is_absolute() && path.parent() == Some(blob_dir),
-                "cleanup path outside managed blob directory: {}",
-                path.display()
-            );
-            let path_identity = managed_path_identity(blob_dir, &path)?;
-            if active_identities.contains(&path_identity) {
-                repository_lock(repository)?.complete_cleanup_path(&path)?;
-                return Ok::<(), anyhow::Error>(());
-            }
-            match fs::symlink_metadata(&path) {
-                Ok(metadata) => {
-                    ensure!(
-                        metadata.file_type().is_file() || metadata.file_type().is_symlink(),
-                        "cleanup path is not a file: {}",
-                        path.display()
-                    );
-                    fs::remove_file(&path)
-                        .with_context(|| format!("remove obsolete image {}", path.display()))?;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
-            }
-            repository_lock(repository)?.complete_cleanup_path(&path)?;
-            Ok::<(), anyhow::Error>(())
-        })();
-        if let Err(error) = result {
-            if first_error.is_none() {
-                first_error = Some(error);
-            }
-        }
-    }
-    if let Some(error) = first_error {
-        return Err(error);
-    }
-    ensure!(
-        repository_lock(repository)?
-            .pending_cleanup_paths()?
-            .is_empty(),
-        "image migration cleanup queue is not empty"
-    );
-    Ok(())
+    crate::storage::cleanup::run_with_active_policy(repository, blob_dir, true)
 }
-
 fn managed_path_identity(blob_dir: &Path, path: &Path) -> anyhow::Result<String> {
     ensure!(
         path.is_absolute() && path.parent() == Some(blob_dir),
@@ -846,6 +787,21 @@ mod tests {
         run_image_migration_with, MigrationIo, BACKUP_COMPLETE_MARKER, IMAGE_MIGRATION_NAME,
         IMAGE_QUOTA_BYTES,
     };
+
+    #[test]
+    fn security_bad_cleanup_path_does_not_block_startup_or_delete_external_file() {
+        let fixture = Fixture::new("security-cleanup");
+        let outside = fixture.root.join("keep.txt");
+        fs::write(&outside, "keep").unwrap();
+        fixture.repository.lock().unwrap().conn.execute(
+            "INSERT INTO blob_cleanup_queue(path,created_at) VALUES(?1,0)",
+            [outside.to_string_lossy().as_ref()],
+        ).unwrap();
+        let result = run_image_migration_with(&fixture.repository, &fixture.store, &TestIo::real());
+        assert_eq!(fs::read_to_string(outside).unwrap(), "keep");
+        assert!(result.is_ok(), "bad cleanup entries must be isolated: {result:?}");
+        assert!(fixture.repository.lock().unwrap().pending_cleanup_paths().unwrap().is_empty());
+    }
 
     struct TestIo {
         free_space: u64,
@@ -1717,10 +1673,9 @@ mod tests {
         let failing_thumbnail = fixture.store.blob_dir().join("old-a.thumb.png");
         fs::create_dir(&failing_thumbnail).expect("blocking thumbnail directory");
 
-        let error = run_image_migration_with(&fixture.repository, &fixture.store, &TestIo::real())
-            .expect_err("cleanup must fail after commit");
-
-        assert!(format!("{error:#}").contains("old-a.thumb.png"));
+        run_image_migration_with(&fixture.repository, &fixture.store, &TestIo::real())
+            .expect("bad cleanup item must not block committed migration");
+        assert_eq!(fixture.repository.lock().unwrap().quarantined_cleanup_count().unwrap(), 1);
         let canonical = fixture.store.blob_dir().join(format!("{content_hash}.bmp"));
         assert!(canonical.is_file(), "canonical BMP must precede commit");
         assert!(fixture
@@ -1744,8 +1699,9 @@ mod tests {
         );
         assert!(fixture.merged_row("duplicate").8.is_some());
         assert_eq!(fixture.fts_count("duplicate"), 0);
-        assert_eq!(fixture.migration_state().0, "cleanup_pending");
-        assert_eq!(fixture.cleanup_paths(), vec![failing_thumbnail]);
+        assert_eq!(fixture.migration_state().0, "complete");
+        assert!(fixture.cleanup_paths().is_empty());
+        assert!(failing_thumbnail.is_dir());
     }
 
     #[test]
@@ -1799,15 +1755,17 @@ mod tests {
         fs::create_dir(&failing_thumbnail).expect("blocking thumbnail directory");
 
         run_image_migration_with(&fixture.repository, &fixture.store, &TestIo::real())
-            .expect_err("first cleanup must fail");
-        assert_eq!(fixture.migration_state().0, "cleanup_pending");
+            .expect("bad cleanup item is quarantined");
+        assert_eq!(fixture.migration_state().0, "complete");
         assert!(
             !legacy.exists(),
             "successful cleanup work must stay durable"
         );
-        assert_eq!(fixture.cleanup_paths(), vec![failing_thumbnail.clone()]);
+        assert!(fixture.cleanup_paths().is_empty());
+        assert_eq!(fixture.repository.lock().unwrap().quarantined_cleanup_count().unwrap(), 1);
 
         fs::remove_dir(&failing_thumbnail).expect("unblock cleanup");
+        fixture.repository.lock().unwrap().retry_quarantined_cleanup().unwrap();
         let forbid_copy = TestIo {
             free_space: u64::MAX,
             quota_bytes: IMAGE_QUOTA_BYTES,

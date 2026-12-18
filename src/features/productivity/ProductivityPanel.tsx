@@ -91,10 +91,10 @@ export default function ProductivityPanel({item,ids,onClose,onChanged,onQuery,on
       </>}
       {tab==='sync'&&<div className="feature-section"><h3>按需加密同步 <Tip text="当前传输文本、HTML、标签和备注；图片、文件路径、加密条目和保险箱不参与同步。设备快照与删除标记用共享口令端到端加密；离线设备稍后再次手动同步。同时间冲突按内容确定性取舍，已有重复内容跳过。网络凭据仅保留在当前面板内。"/></h3>
         <select aria-label="同步方式" value={sync.transport} onChange={e=>setSync({...sync,transport:e.target.value})}><option value="lan">局域网接收</option><option value="webdav">WebDAV</option><option value="mqtt">MQTT</option></select>
-        <input aria-label="同步地址" placeholder={sync.transport==='lan'?'另一台设备的临时传输地址':sync.transport==='mqtt'?'mqtt://主机:1883':'https://服务器/WebDAV目录/'} value={sync.endpoint} onChange={e=>setSync({...sync,endpoint:e.target.value})}/>
+        <input aria-label="同步地址" placeholder={sync.transport==='lan'?'另一台设备的临时传输地址':sync.transport==='mqtt'?'mqtts://主机:8883':'https://服务器/WebDAV目录/'} value={sync.endpoint} onChange={e=>setSync({...sync,endpoint:e.target.value})}/>
         {sync.transport!=='lan'&&<><input aria-label="同步用户名" autoComplete="off" placeholder="用户名" value={sync.username??''} onChange={e=>setSync({...sync,username:e.target.value||null})}/><input type="password" autoComplete="off" aria-label="同步密码" placeholder="服务密码" value={sync.password??''} onChange={e=>setSync({...sync,password:e.target.value||null})}/><input type="password" autoComplete="off" aria-label="同步加密口令" placeholder="所有设备共用的加密口令（至少 10 字符）" value={sync.passphrase} onChange={e=>setSync({...sync,passphrase:e.target.value})}/></>}
         {sync.transport==='mqtt'&&<input aria-label="MQTT 主题" value={sync.topic??''} onChange={e=>setSync({...sync,topic:e.target.value})}/>}
-        <button disabled={busy||!sync.endpoint} onClick={()=>void run(async()=>{const report=await api.syncNow(sync);setActionResult(`导入 ${report.imported}，删除 ${report.deleted}，跳过 ${report.skipped}`);},'同步已完成',false)}>立即同步</button>
+        <button disabled={busy||!sync.endpoint} onClick={()=>void run(async()=>{const report=await api.syncNow(sync);setActionResult(`导入 ${report.imported}，删除 ${report.deleted}，跳过 ${report.skipped}，失败设备 ${report.failed??0}`);},'同步已完成',false)}>立即同步</button>
         <button disabled={busy} onClick={()=>void run(async()=>{setOffer((await api.createLanOffer()).address);},'局域网发送已开启，有效期 120 秒',false)}>创建局域网发送</button>
         {offer&&<textarea aria-label="局域网发送地址" readOnly value={offer}/>}<p role="status">{actionResult}</p>
       </div>}
@@ -106,7 +106,7 @@ export default function ProductivityPanel({item,ids,onClose,onChanged,onQuery,on
           <label><input type="checkbox" checked={options.compact} onChange={e=>setOptions({...options,compact:e.target.checked})}/>简洁面板</label>
           <label><input type="checkbox" checked={options.mask_previews} onChange={e=>setOptions({...options,mask_previews:e.target.checked})}/>预览脱敏 <Tip text="仅遮蔽可识别的邮箱、长号码和密码字段；不改变存储与搜索，不保证识别所有敏感内容。"/></label>
           <label className="feature-field">自动锁定（分钟）<input type="number" min={1} max={120} value={options.auto_lock_minutes} onChange={e=>setOptions({...options,auto_lock_minutes:Number(e.target.value)})}/></label>
-          <label className="feature-field">不记录的应用<Tip text="每行一个进程名（如 KeePass.exe）；匹配剪贴板来源进程。来源无法识别时仍遵循 Windows 历史排除标记。"/><textarea value={options.excluded_apps.join('\n')} onChange={e=>setOptions({...options,excluded_apps:e.target.value.split('\n').filter(Boolean)})}/></label>
+          <label className="feature-field">不记录的应用<Tip text="每行一个进程名（如 KeePass.exe）；配置排除名单后，来源无法识别时也不捕获。策略读取失败时停止捕获，避免隐私排除失效。"/><textarea value={options.excluded_apps.join('\n')} onChange={e=>setOptions({...options,excluded_apps:e.target.value.split('\n').map(v=>v.trim()).filter(Boolean)})}/></label>
           <label className="feature-field">外部编辑器路径<input value={options.external_editor??''} placeholder="留空使用记事本" onChange={e=>setOptions({...options,external_editor:e.target.value||null})}/></label>
           <label className="feature-field">OCR 语言<select value={options.ocr_language??'auto'} onChange={e=>setOptions({...options,ocr_language:e.target.value})}><option value="auto">Windows 用户语言</option><option value="zh-Hans">简体中文</option><option value="en-US">英语</option></select><Tip text="使用已安装的 Windows OCR 语言包，选择不同语言会重新识别并更新缓存。"/></label>
         </div>

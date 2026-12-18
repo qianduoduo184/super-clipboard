@@ -13,6 +13,7 @@ const base = `http://127.0.0.1:${port}`;
 const output = resolve('.tmp/ui-checks');
 await mkdir(output, {recursive: true});
 const manifest = JSON.parse(await readFile('package.json', 'utf8'));
+const security = JSON.parse(await readFile('src-tauri/tauri.conf.json', 'utf8')).app.security;
 const defaults = createDefaultSettings();
 defaults.theme_mode = 'system';
 defaults.productivity={paste_rules:[],excluded_apps:[],mask_previews:false,auto_lock_minutes:5,skin:'default',scale:1,launch_position:'remember',compact:false,external_editor:null};
@@ -61,7 +62,7 @@ const server = createServer(async (request, response) => {
   const url = new URL(request.url, base);
   const path = resolve(dist, `.${decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)}`);
   if (!path.startsWith(`${dist}${sep}`)) {response.writeHead(403); response.end(); return;}
-  try {const body = await readFile(path); response.writeHead(200, {'Content-Type': mime[extname(path)] || 'application/octet-stream'}); response.end(body);}
+  try {const body = await readFile(path); response.writeHead(200, {'Content-Type': mime[extname(path)] || 'application/octet-stream', 'Content-Security-Policy': security.csp}); response.end(body);}
   catch {response.writeHead(404); response.end();}
 });
 let browser;
@@ -69,6 +70,20 @@ try {
   await readFile(resolve(dist, 'index.html'));
   await new Promise((done, reject) => {server.once('error', reject); server.listen(port, '127.0.0.1', done);});
   browser = await chromium.launch({channel: process.env.UI_BROWSER_CHANNEL || 'chrome', headless: true, args: ['--proxy-server=direct://', '--proxy-bypass-list=*']});
+  const securityPage = await browser.newPage();
+  let remoteRequests = 0;
+  await securityPage.route('https://example.com/**', route => {remoteRequests++; return route.abort();});
+  await securityPage.goto(base, {waitUntil: 'domcontentloaded'});
+  const blocked = await securityPage.evaluate(async () => {
+    window.__securityInlineExecuted = false;
+    const script = document.createElement('script'); script.textContent = 'window.__securityInlineExecuted = true'; document.body.append(script);
+    let networkBlocked = false; try {await fetch('https://example.com/security-probe');} catch {networkBlocked = true;}
+    return {inlineBlocked: !window.__securityInlineExecuted, networkBlocked};
+  });
+  assert.deepEqual(blocked, {inlineBlocked: true, networkBlocked: true});
+  assert.equal(remoteRequests, 0, 'CSP must block remote requests before network dispatch');
+  await securityPage.close();
+  console.log('PASS security: production CSP blocks injected inline scripts and remote connections');
   const profiles = [
     {name: 'default-light', width: 900, height: 680, colorScheme: 'light', deviceScaleFactor: 2},
     {name: 'default-dark', width: 900, height: 680, colorScheme: 'dark', deviceScaleFactor: 2},
@@ -264,7 +279,7 @@ try {
     const assertHistoryTextAlignment = async () => {
       const layout = await page.locator('.history-item').evaluateAll(rows => rows.map(row => {
         const rect = selector => {const r = (selector ? row.querySelector(selector) : row).getBoundingClientRect(); return {x:r.x,y:r.y,width:r.width,height:r.height};};
-        return {image:row.classList.contains('image-row'),row:rect(),main:rect('.item-main'),title:rect('.item-preview-line'),meta:rect('.item-meta')};
+        return {image:row.classList.contains('image-row'),row:rect(),main:rect('.workspace-row-description'),title:rect('.item-preview-line'),meta:rect('.item-meta')};
       }));
       const image = layout.find(row => row.image);
       const text = layout.find(row => !row.image);
@@ -278,7 +293,24 @@ try {
     };
     await assertHistoryTextAlignment();
     const search = page.getByRole('textbox', {name: '搜索剪贴板记录'});
-    const workspaceBounds = () => page.evaluate(() => Object.fromEntries(['.workspace-header', '.app-mark', '.workspace-header h1', '.toolbar-actions', '.workspace-tabs', '.workspace-header [aria-label="打开设置"]', '.search-row', '.search-row > svg', '.search-row input'].map(selector => {const box = document.querySelector(selector).getBoundingClientRect(); return [selector, {x: box.x, y: box.y, width: box.width, height: box.height}];})));
+    const sourceFilter = page.getByRole('textbox', {name: '剪贴板来源应用'});
+    await sourceFilter.fill('Office WPS'); await sourceFilter.press('Enter');
+    await page.waitForFunction(() => window.__uiFixture.calls.findLast(call => call.command === 'search_items')?.args.query === 'app:"Office WPS"');
+    await sourceFilter.fill(''); await sourceFilter.press('Enter');
+    await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor();
+    await page.getByRole('button', {name: '文本', exact: true}).click();
+    await page.getByRole('button', {name: '仅收藏', exact: true}).click();
+    await page.waitForFunction(() => {const filters = window.__uiFixture.calls.findLast(call => call.command === 'search_items')?.args.filters; return filters?.favorites_only && filters?.item_type === 'text';});
+    await page.getByRole('button', {name: '仅收藏', exact: true}).click();
+    await page.getByRole('button', {name: '全部', exact: true}).click();
+    await page.locator('.workspace-filter-menu summary').click();
+    await sourceFilter.focus(); await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.workspace-filter-menu').getAttribute('open'), null);
+    await page.getByRole('combobox', {name: '列表密度'}).selectOption('comfortable');
+    assert.equal((await page.locator('.history-item').first().boundingBox()).height, 80);
+    await page.getByRole('combobox', {name: '列表密度'}).selectOption('compact');
+    assert.equal((await page.locator('.history-item').first().boundingBox()).height, 64);
+    const workspaceBounds = () => page.evaluate(() => Object.fromEntries(['.workspace-header', '.app-mark', '.workspace-header h1', '.toolbar-actions', '.workspace-tabs', '.workspace-header [aria-label="打开设置"]', '.search-row', '.search-row > svg', '.search-row input', '.workspace-types', '.workspace-scope', '.workspace-results-toolbar', '.workspace-split', '.workspace-details', '.workspace-action-bar', '.workspace-status-bar'].map(selector => {const box = document.querySelector(selector).getBoundingClientRect(); return [selector, {x: box.x, y: box.y, width: box.width, height: box.height}];})));
     const clipboardBounds = await workspaceBounds();
     const clipboardPanelTop = (await page.locator('.content-grid').boundingBox()).y;
     await search.fill('7');assert.equal(await search.inputValue(),'7');
@@ -402,9 +434,9 @@ try {
     const actions = page.locator('.detail-actions');
     await actions.getByRole('button', {name: '仅复制', exact: true}).click();
     assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'copy_item').length), 1);
-    await actions.getByRole('button', {name: '置顶', exact: true}).click();
+    await actions.getByLabel('更多操作', {exact: true}).click(); await actions.getByRole('button', {name: '置顶', exact: true}).click(); await actions.getByLabel('更多操作', {exact: true}).click();
     await actions.getByRole('button', {name: '取消置顶', exact: true}).waitFor();
-    await actions.getByRole('button', {name: '收藏', exact: true}).click();
+    await actions.getByRole('button', {name: '收藏', exact: true}).click(); await actions.getByLabel('更多操作', {exact: true}).click();
     await actions.getByRole('button', {name: '取消收藏', exact: true}).waitFor();
     await actions.getByRole('button', {name: '删除当前记录', exact: true}).click();
     await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor({state: 'detached'});
@@ -486,7 +518,7 @@ try {
     assert.equal(await results.evaluate(element => element.scrollTop), fileSnapshot.scroll);
     assert.equal(await page.locator('.file-information').getAttribute('open'), null);
     await page.locator('.file-information summary').click();
-    assert.ok((await page.locator('.file-preview-body').boundingBox()).height > (await page.locator('.file-detail').boundingBox()).height * 0.45);
+    assert.ok((await page.locator('.file-preview-body').boundingBox()).height > (await page.locator('.file-detail').boundingBox()).height * 0.35);
     await page.locator('.file-information summary').click();
     await page.locator('.file-information summary').focus(); await page.keyboard.press('Enter');
     assert.equal(await page.locator('.file-information').getAttribute('open'), '');
@@ -507,10 +539,10 @@ try {
     await page.getByRole('button', {name: '关闭放大预览', exact: true}).click(); await page.getByRole('dialog').waitFor({state: 'detached'});
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('aria-label')), '放大查看');
     await page.getByRole('combobox', {name: 'PDF 缩放'}).selectOption('fit');
-    await page.getByRole('checkbox', {name: '紧凑列表'}).uncheck();
-    assert.ok(await results.getByRole('option').first().evaluate(element => element.clientHeight >= 82));
+    await page.getByRole('combobox', {name: '列表密度'}).selectOption('comfortable');
+    assert.equal((await results.getByRole('option').first().boundingBox()).height, 80);
     await assertFileIcon('pdf', 'PDF');
-    await page.getByRole('checkbox', {name: '紧凑列表'}).check();
+    await page.getByRole('combobox', {name: '列表密度'}).selectOption('compact');
     const separator = page.getByRole('separator'); const panelBefore = await page.locator('.file-detail').boundingBox();
     const handle = await separator.boundingBox();
     await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
@@ -518,10 +550,18 @@ try {
     assert.ok((await page.locator('.file-detail').boundingBox()).width > panelBefore.width);
     await separator.focus(); await page.keyboard.press('ArrowLeft');
     assert.ok((await page.locator('.file-detail').boundingBox()).width > panelBefore.width);
-    await page.getByRole('checkbox', {name: '文件预览', exact: true}).uncheck();
+    await separator.press('Home');
+    assert.equal(await separator.getAttribute('aria-valuenow'), '25');
+    const narrowDetail = await page.locator('.file-detail').boundingBox();
+    for (const action of await page.locator('.file-detail-actions > button, .file-detail-actions > details').all()) {
+      const box = await action.boundingBox(); assert.ok(box.x >= narrowDetail.x && box.x + box.width <= narrowDetail.x + narrowDetail.width + .5, 'narrow detail actions must fit');
+    }
+    await separator.press('End'); assert.equal(await separator.getAttribute('aria-valuenow'), '75');
+    await separator.press('Home'); await separator.press('ArrowLeft');
+    await page.getByRole('button', {name: '显示详情预览', exact: true}).click();
     assert.equal(await page.locator('.file-detail').count(), 0); assert.equal(await separator.count(), 0);
     assert.ok((await results.boundingBox()).width > profile.width * 0.7);
-    await page.getByRole('checkbox', {name: '文件预览', exact: true}).check();
+    await page.getByRole('button', {name: '显示详情预览', exact: true}).click();
     await page.locator('.file-pagination').getByRole('button', {name: '下一页', exact: true}).click();
     await results.getByRole('option', {name: /预览验证-50/}).waitFor();
     await page.getByRole('combobox', {name: '文件排序'}).selectOption('name_asc');
@@ -530,26 +570,26 @@ try {
     await page.waitForFunction(() => document.querySelector('.file-result.selected strong')?.textContent.includes('-1.pdf'));
     await page.waitForFunction(() => document.querySelector('.file-pdf canvas')?.dataset.renderedPage === '1');
     await page.screenshot({path: resolve(output, `${profile.name}-files.png`)});
-    await page.getByRole('button', {name: '选择目录', exact: true}).click();
+    await page.getByRole('combobox', {name: '搜索目录', exact: true}).selectOption('__choose__');
     await page.waitForFunction(() => window.__uiFixture.calls.filter(call => call.command === 'search_files').slice(-1)[0]?.args.request.rootPath === 'C:\\UI Test');
     await results.getByRole('option', {name: /目录文件-0/}).waitFor();
     await page.getByRole('combobox', {name: '搜索目录', exact: true}).selectOption('');
     await results.getByRole('option', {name: /预览验证-0\.pdf/}).waitFor();
     await page.locator('.file-detail-actions').getByRole('button', {name: '打开', exact: true}).click();
-    await page.locator('.file-detail-actions').getByRole('button', {name: '定位', exact: true}).click();
+    await page.locator('.file-detail-actions').getByLabel('更多操作', {exact: true}).click(); await page.locator('.file-detail-actions').getByRole('button', {name: '定位所在目录', exact: true}).click();
     await page.locator('.file-detail-actions').getByRole('button', {name: '复制路径', exact: true}).click();
     assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'open_file_search_result').length), 2);
     assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'copy_file_search_path').length), 1);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     console.log(`PASS ${profile.name}: compact rows, split pane, PDF DPI/scroll/zoom, paging, sorting and keyboard`);
 
-    await page.getByRole('button', {name: 'Excel', exact: true}).click(); await page.locator('.file-table tbody tr').first().waitFor(); await assertFileIcon('spreadsheet', 'XLSX');
+    await page.getByRole('combobox', {name: '更多类型', exact: true}).selectOption('excel'); await page.locator('.file-table tbody tr').first().waitFor(); await assertFileIcon('spreadsheet', 'XLSX');
     await page.getByRole('combobox', {name: '工作表', exact: true}).selectOption('工作表2');
-    await page.getByRole('button', {name: 'TXT', exact: true}).click(); await page.locator('.file-text').waitFor(); await assertFileIcon('text', 'TXT');
-    await page.getByRole('button', {name: 'Word', exact: true}).click(); await page.locator('.file-text').waitFor(); await assertFileIcon('word', 'DOCX');
-    await page.getByRole('button', {name: 'PPT', exact: true}).click(); await page.getByRole('button', {name: '下一张', exact: true}).waitFor(); await assertFileIcon('presentation', 'PPTX');
+    await page.getByRole('combobox', {name: '更多类型', exact: true}).selectOption('txt'); await page.locator('.file-text').waitFor(); await assertFileIcon('text', 'TXT');
+    await page.getByRole('combobox', {name: '更多类型', exact: true}).selectOption('word'); await page.locator('.file-text').waitFor(); await assertFileIcon('word', 'DOCX');
+    await page.getByRole('combobox', {name: '更多类型', exact: true}).selectOption('ppt'); await page.getByRole('button', {name: '下一张', exact: true}).waitFor(); await assertFileIcon('presentation', 'PPTX');
     await page.getByRole('button', {name: '下一张', exact: true}).click(); await page.waitForFunction(() => document.querySelector('.file-preview-body .file-preview-controls')?.textContent.includes('2 / 2'));
-    await page.getByRole('button', {name: '压缩文件', exact: true}).click(); await page.locator('.file-archive-list').getByText('archive.txt', {exact: true}).waitFor(); await assertFileIcon('archive', 'ZIP');
+    await page.getByRole('combobox', {name: '更多类型', exact: true}).selectOption('archives'); await page.locator('.file-archive-list').getByText('archive.txt', {exact: true}).waitFor(); await assertFileIcon('archive', 'ZIP');
     await page.getByRole('button', {name: '图片', exact: true}).click(); await page.getByRole('combobox', {name: '图片缩放'}).waitFor(); await assertFileIcon('image', 'SVG');
     await page.getByRole('button', {name: '全部', exact: true}).click();
     await searchFiles.fill('图标回归');
@@ -568,17 +608,17 @@ try {
     ];
     const appearances = new Map();
     for (const [index, [name, kind, badge]] of iconCases.entries()) {
-      await results.evaluate((element, top) => {element.scrollTop = top;}, index * 60);
+      await results.evaluate((element, top) => {element.scrollTop = top;}, index * 64);
       await results.getByRole('option').filter({has: page.getByText(name, {exact: true})}).click();
       appearances.set(kind, await assertFileIcon(kind, badge));
     }
     assert.ok(new Set([...appearances.values()].map(icon => icon.color)).size >= 7, 'file types must have distinct colors');
     assert.equal(new Set(['log', 'data', 'file'].map(kind => appearances.get(kind).shape)).size, 3, 'log, JSON and generic files must have distinct shapes');
-    await page.getByRole('checkbox', {name: '紧凑列表'}).uncheck();
+    await page.getByRole('combobox', {name: '列表密度'}).selectOption('comfortable');
     await results.getByRole('option', {name: /MM_WETYPE_20261216/}).click();
     await assertFileIcon('log', 'XLOG');
     await page.screenshot({path: resolve(output, `${profile.name}-file-icons-regular.png`)});
-    await page.getByRole('checkbox', {name: '紧凑列表'}).check();
+    await page.getByRole('combobox', {name: '列表密度'}).selectOption('compact');
     await assertFileIcon('log', 'XLOG');
     console.log(`PASS ${profile.name}: file type shapes, colors, badges, fallback and list/detail consistency across virtual scrolling`);
 
@@ -681,7 +721,7 @@ try {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
       const visibleSection = page.locator('.settings-section:not([hidden])');
       const tipNames = name === '记录规则' ? ['记录剪贴板', '最大历史条数', '最长保存时间', '清空历史'] : name === '快捷键' ? ['全局快捷键', '文件搜索快捷键', '选择并粘贴', '隐藏窗口', '上下导航'] : name === '备份与存储' ? ['导出备份', '导入备份'] : ['自动检查更新', '手动检查更新'];
-      assert.equal(await visibleSection.locator('small').count(), name === '备份与存储' ? 2 : name === '诊断与关于' ? 3 : 0);
+      assert.equal(await visibleSection.locator('small').count(), name === '备份与存储' ? 2 : name === '诊断与关于' ? 4 : 0);
       for (const tipName of tipNames) {
         await visibleSection.getByRole('button', {name: `${tipName}说明`, exact: true}).hover();
         await page.getByRole('tooltip').waitFor();

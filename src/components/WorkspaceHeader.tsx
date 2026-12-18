@@ -7,8 +7,8 @@ export default function WorkspaceHeader({view, recording, status, tone, onViewCh
   onFeatures?: () => void;
 }) {
   return <section className="toolbar workspace-header">
-    <div className="title-group"><div className="app-mark">{view === 'files' ? <Search size={18} /> : <Clipboard size={18} />}</div><div>
-      <h1>{view === 'files' ? '文件搜索' : 'super-clipboard'}</h1>
+    <div className="title-group"><div className="app-mark"><Clipboard size={18} /></div><div>
+      <h1>super-clipboard</h1>
       <div className={`app-status ${tone}`}><span className="status-dot" aria-hidden="true" /><p role="status" aria-live="polite" title={status}>{status}</p></div>
     </div></div>
     <div className="toolbar-actions">

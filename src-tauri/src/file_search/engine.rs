@@ -16,6 +16,7 @@ struct Job {
     expression: String,
     limit: u32,
     reply: mpsc::Sender<Result<RawPage, String>>,
+    executable: Option<PathBuf>,
 }
 pub struct Engine {
     sender: mpsc::Sender<Job>,
@@ -42,6 +43,7 @@ impl Engine {
                         job.limit,
                         job.sequence,
                         &sequence,
+                        job.executable.as_deref(),
                     );
                     #[cfg(not(windows))]
                     let result = {
@@ -80,6 +82,7 @@ impl Engine {
         expression: String,
         limit: u32,
         sequence: u64,
+        executable: Option<PathBuf>,
     ) -> Result<RawPage, String> {
         if self.latest.load(Ordering::SeqCst) != sequence {
             return Err("SEARCH_SUPERSEDED".into());
@@ -92,6 +95,7 @@ impl Engine {
                 expression,
                 limit,
                 reply,
+                executable,
             })
             .map_err(|_| "文件搜索线程不可用")?;
         rx.recv_timeout(std::time::Duration::from_secs(7))
@@ -99,10 +103,11 @@ impl Engine {
     }
 }
 pub fn executable(configured: Option<&str>) -> Option<PathBuf> {
-    let mut paths = Vec::new();
     if let Some(path) = configured {
-        paths.push(PathBuf::from(path));
+        let path = PathBuf::from(path);
+        return crate::system::settings::validate_everything_path(&path, true).is_ok().then_some(path);
     }
+    let mut paths = Vec::new();
     for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(root) = std::env::var_os(key) {
             paths.push(
@@ -112,11 +117,7 @@ pub fn executable(configured: Option<&str>) -> Option<PathBuf> {
             );
         }
     }
-    paths.into_iter().find(|p| {
-        p.is_file()
-            && p.file_name()
-                .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Everything.exe"))
-    })
+    paths.into_iter().find(|p| crate::system::settings::validate_everything_path(p, true).is_ok())
 }
 pub fn status(configured: Option<&str>) -> EngineStatus {
     let path = executable(configured).map(|p| p.to_string_lossy().into_owned());
@@ -276,7 +277,9 @@ mod tests {
         settings.file_search.everything_path = Some(program.to_string_lossy().into_owned());
         settings.save(&root.join("settings.json")).unwrap();
         let restored = crate::system::settings::AppSettings::load(&root.join("settings.json")).unwrap();
-        assert_eq!(executable(restored.file_search.everything_path.as_deref()), Some(program));
+        assert_eq!(executable(restored.file_search.everything_path.as_deref()), Some(program.clone()));
+        std::fs::remove_file(program).unwrap();
+        assert_eq!(executable(restored.file_search.everything_path.as_deref()), None);
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]

@@ -81,10 +81,10 @@ pub fn image_identity_from_dib(dib: &[u8]) -> anyhow::Result<ImageIdentity> {
 fn decode_dib_pixels(dib: &[u8]) -> anyhow::Result<RgbaImage> {
     #[cfg(test)]
     FULL_DECODES.with(|count| count.set(count.get() + 1));
+    ensure!(dib.len() as u64 <= crate::storage::capacity::MAX_IMAGE_ALLOCATION, "DIB exceeds 100 MiB allocation limit");
     let bmp = super::bmp_file_from_dib(dib).context("wrap DIB as BMP")?;
-    let rgba = ::image::load_from_memory_with_format(&bmp, ::image::ImageFormat::Bmp)
-        .context("decode DIB pixels")?
-        .into_rgba8();
+    let rgba = decode_limited(::image::ImageReader::with_format(std::io::Cursor::new(bmp), ::image::ImageFormat::Bmp))
+        .context("decode DIB pixels")?;
     Ok(rgba)
 }
 
@@ -245,10 +245,21 @@ fn decode_rgba(path: &Path) -> anyhow::Result<RgbaImage> {
     if path.extension().is_some_and(|ext| ext == "bmp") {
         FULL_DECODES.with(|count| count.set(count.get() + 1));
     }
-    Ok(::image::ImageReader::open(path)?
-        .with_guessed_format()?
-        .decode()?
-        .into_rgba8())
+    ensure!(fs::metadata(path)?.len() <= crate::storage::capacity::MAX_IMAGE_ALLOCATION + 14, "image exceeds 100 MiB allocation limit");
+    decode_limited(::image::ImageReader::open(path)?.with_guessed_format()?)
+}
+
+fn decode_limited<R: std::io::BufRead + std::io::Seek>(mut reader: ::image::ImageReader<R>) -> anyhow::Result<RgbaImage> {
+    use ::image::ImageDecoder;
+    let mut limits = ::image::Limits::default();
+    limits.max_alloc = Some(crate::storage::capacity::MAX_IMAGE_ALLOCATION);
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    reader.limits(limits);
+    let decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    ensure!(u64::from(width) * u64::from(height) * 4 <= crate::storage::capacity::MAX_IMAGE_ALLOCATION, "decoded image exceeds 100 MiB pixel limit");
+    Ok(DynamicImage::from_decoder(decoder)?.into_rgba8())
 }
 
 fn thumbnail_from_rgba(rgba: RgbaImage) -> RgbaImage {
@@ -299,6 +310,16 @@ mod tests {
     use super::*;
     use std::fs;
     use uuid::Uuid;
+
+    #[test]
+    fn security_decoder_rejects_large_dimensions_before_pixel_allocation() {
+        let mut dib = dib32(40, [3, 2, 1, 255]);
+        dib[4..8].copy_from_slice(&16_384i32.to_le_bytes());
+        dib[8..12].copy_from_slice(&(-16_384i32).to_le_bytes());
+        let bmp = crate::blobs::bmp_file_from_dib(&dib).unwrap();
+        let error = decode_limited(::image::ImageReader::with_format(std::io::Cursor::new(bmp), ::image::ImageFormat::Bmp)).err().unwrap();
+        assert!(error.to_string().contains("limit") || error.to_string().contains("Limit"), "{error:#}");
+    }
 
     fn dib32(header_size: usize, bgra: [u8; 4]) -> Vec<u8> {
         let mut dib = vec![0u8; header_size];

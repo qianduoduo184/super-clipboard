@@ -8,9 +8,11 @@ use std::sync::{
     OnceLock,
 };
 use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-    System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW},
+    Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, WPARAM},
+    System::{DataExchange::COPYDATASTRUCT, LibraryLoader::GetModuleHandleW,
+        Threading::{OpenProcess, QueryFullProcessImageNameW, GetExitCodeProcess, PROCESS_QUERY_LIMITED_INFORMATION}},
     UI::WindowsAndMessaging::*,
 };
 
@@ -25,12 +27,67 @@ fn everything() -> HWND {
         )
     }
 }
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn security_ipc_checks_process_sender_challenge_and_replay_before_copying() {
+        let window = ReplyWindow::new().unwrap();
+        let expected = std::env::current_exe().unwrap();
+        assert!(peer(window.0, Some(Path::new(env!("CARGO_MANIFEST_DIR")))).is_err());
+        let authenticated = peer(window.0, Some(&expected)).unwrap();
+        assert!(authenticated.matches_sender(window.0 as usize));
+        let id = 0x79da172busize;
+        PENDING.with(|pending| *pending.borrow_mut() = Some(Pending {id, bytes: None, peer: authenticated}));
+        let mut bytes = vec![1u8, 2, 3, 4];
+        let mut data = COPYDATASTRUCT {dwData: id + 1, cbData: bytes.len() as u32, lpData: bytes.as_mut_ptr().cast()};
+        let send = |data: &COPYDATASTRUCT, sender: usize| unsafe {window_proc(window.0, WM_COPYDATA, sender, data as *const _ as isize)};
+        assert_eq!(send(&data, window.0 as usize), 0);
+        data.dwData = id;
+        assert_eq!(send(&data, 0), 0);
+        PENDING.with(|pending| pending.borrow_mut().as_mut().unwrap().peer.pid += 1);
+        assert_eq!(send(&data, window.0 as usize), 0);
+        PENDING.with(|pending| pending.borrow_mut().as_mut().unwrap().peer.pid -= 1);
+        data.cbData = 4 * 1024 * 1024 + 1;
+        assert_eq!(send(&data, window.0 as usize), 0);
+        data.cbData = bytes.len() as u32;
+        assert_eq!(send(&data, window.0 as usize), 1);
+        assert_eq!(send(&data, window.0 as usize), 0);
+        assert_eq!(PENDING.with(|pending| pending.borrow().as_ref().unwrap().bytes.clone()).unwrap(), bytes);
+    }
+}
 fn probe(hwnd: HWND, id: usize, param: isize) -> Option<usize> {
     let mut result = 0usize;
     let ok = unsafe {
         SendMessageTimeoutW(hwnd, WM_USER, id, param, SMTO_ABORTIFHUNG, 500, &mut result)
     };
     (ok != 0).then_some(result)
+}
+struct Peer { hwnd: usize, pid: u32, process: HANDLE }
+impl Drop for Peer { fn drop(&mut self) {unsafe {CloseHandle(self.process);}} }
+fn peer(hwnd: HWND, expected: Option<&Path>) -> Result<Peer, String> {
+    let expected = expected.ok_or("请选择可信的 Everything.exe 完整路径")?.canonicalize().map_err(|_|"Everything 路径不可用")?;
+    let mut pid = 0;
+    unsafe {GetWindowThreadProcessId(hwnd, &mut pid);}
+    if pid == 0 { return Err("Everything 窗口没有有效的进程身份".into()); }
+    let process = unsafe {OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)};
+    if process.is_null() { return Err("无法验证 Everything 进程，请检查权限".into()); }
+    let peer = Peer {hwnd: hwnd as usize, pid, process};
+    let mut buffer = vec![0u16; 32_768]; let mut size = buffer.len() as u32;
+    if unsafe {QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut size)} == 0 { return Err("无法读取 Everything 进程路径".into()); }
+    let actual = PathBuf::from(String::from_utf16_lossy(&buffer[..size as usize])).canonicalize().map_err(|_|"Everything 进程路径不可用")?;
+    if !actual.to_string_lossy().eq_ignore_ascii_case(&expected.to_string_lossy()) { return Err("Everything 窗口进程与配置的程序不匹配".into()); }
+    Ok(peer)
+}
+impl Peer {
+    fn matches_sender(&self, sender: usize) -> bool {
+        if sender != self.hwnd { return false; }
+        let mut pid = 0; let mut exit = 0;
+        unsafe {GetWindowThreadProcessId(sender as HWND, &mut pid);}
+        pid == self.pid && unsafe {GetExitCodeProcess(self.process, &mut exit)} != 0 && exit == 259
+    }
 }
 pub fn status(path: Option<String>) -> EngineStatus {
     let hwnd = everything();
@@ -49,6 +106,9 @@ pub fn status(path: Option<String>) -> EngineStatus {
     };
     if hwnd.is_null() {
         return s;
+    }
+    if let Err(error) = peer(hwnd, s.exe_path.as_deref().map(Path::new)) {
+        s.state = "error".into(); s.message = error; return s;
     }
     let Some(major) = probe(hwnd, 0, 0) else {
         s.state = "error".into();
@@ -91,6 +151,7 @@ pub fn status(path: Option<String>) -> EngineStatus {
 struct Pending {
     id: usize,
     bytes: Option<Vec<u8>>,
+    peer: Peer,
 }
 thread_local! {static PENDING:RefCell<Option<Pending>>=const{RefCell::new(None)};}
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -100,7 +161,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             let accepted = PENDING.with(|pending| {
                 let mut pending = pending.borrow_mut();
                 if let Some(slot) = pending.as_mut() {
-                    if slot.id == data.dwData && slot.bytes.is_none() {
+                    if slot.id == data.dwData && slot.bytes.is_none() && slot.peer.matches_sender(w) {
                         slot.bytes = Some(
                             std::slice::from_raw_parts(
                                 data.lpData as *const u8,
@@ -176,17 +237,22 @@ pub fn query(
     limit: u32,
     sequence: u64,
     latest: &AtomicU64,
+    executable: Option<&Path>,
 ) -> Result<RawPage, String> {
     let engine = everything();
     if engine.is_null() {
         return Err("Everything 未运行，请启动后重试".into());
     }
+    let peer = peer(engine, executable)?;
     if probe(engine, 401, 0) != Some(1) {
         return Err("Everything 索引尚未就绪".into());
     }
     let receiver = ReplyWindow::new()?;
-    let id = (sequence as u32).max(1) as usize;
-    PENDING.with(|p| *p.borrow_mut() = Some(Pending { id, bytes: None }));
+    use ring::rand::{SecureRandom, SystemRandom};
+    let mut challenge = [0u8; 4];
+    SystemRandom::new().fill(&mut challenge).map_err(|_|"无法创建 IPC 随机请求编号")?;
+    let id = u32::from_le_bytes(challenge).max(1) as usize;
+    PENDING.with(|p| *p.borrow_mut() = Some(Pending { id, bytes: None, peer }));
     let mut flags = 4u32;
     if probe(engine, 411, 1) == Some(1) {
         flags |= 0x10;

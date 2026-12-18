@@ -6,6 +6,7 @@ import {
   checkForUpdates,
   clearHistory,
   getDiagnostics,
+  retryBlobCleanup,
   getSettings,
   installUpdate,
   setGlobalShortcut,
@@ -859,6 +860,7 @@ export default function SettingsView({
         </div>
 </section>
 <section className="settings-section" hidden={settingsSection !== 'about'} aria-labelledby="settings-about-title"><h2 id="settings-about-title" className="settings-section-title">诊断与关于</h2>
+<div className="setting-row"><span className="setting-icon"><Shield size={18}/></span><span><strong>已隔离的清理项</strong><small>异常项不会阻断启动或删除目录外文件；修正文件权限后可重试。</small></span><button onClick={() => void retryBlobCleanup().then(async count => {setStatus(count ? `仍有 ${count} 个清理项被隔离，请检查日志与文件权限` : '清理重试完成'); setDiagnostics(await getDiagnostics());}).catch(error => setStatus(`清理重试失败：${getErrorMessage(error, '请稍后重试')}`))}>重试（{diagnostics?.quarantined_cleanup_count??0}）</button></div>
 <div className="setting-row">
           <span className="setting-icon"><FileText size={18} /></span>
           <span>

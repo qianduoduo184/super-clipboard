@@ -71,6 +71,7 @@ export type DiagnosticsInfo = {
   log_path: string;
   clipboard_shortcut_active?: boolean;
   file_search_shortcut_active?: boolean;
+  quarantined_cleanup_count?: number;
 };
 
 export type UpdateInfo = {
@@ -90,10 +91,11 @@ export async function searchItems(
   query: string,
   filter: ClipboardFilter,
   cursor?: SearchCursor | null,
+  favoriteOnly = false,
 ): Promise<ClipboardSearchPage> {
   const page = await invoke<BackendClipboardSearchPage>('search_items', {
     query,
-    filters: toSearchFilters(filter),
+    filters: {...toSearchFilters(filter), ...(favoriteOnly ? {favorites_only: true} : {})},
     limit: 50,
     cursor: cursor ?? null,
   });
@@ -253,7 +255,8 @@ export const closeAuxiliaryWindow=()=>invoke<void>('close_auxiliary_window');
 export const openFromDock=()=>invoke<void>('open_from_dock');
 export const securityAction=(action:string,passphrase:string|null=null,id:string|null=null)=>invoke<SecurityStatus>('security_action',{action,passphrase,id});
 export const vaultAction=(action:string,entry:VaultEntry|null=null,id:string|null=null)=>invoke<VaultEntry[]>('vault_action',{action,entry,id});
-export const syncNow=(request:SyncRequest)=>invoke<{imported:number;deleted:number;skipped:number}>('sync_now',{request});
+export const syncNow=(request:SyncRequest)=>invoke<{imported:number;deleted:number;skipped:number;failed:number}>('sync_now',{request});
+export const retryBlobCleanup=()=>invoke<number>('retry_blob_cleanup');
 export const createLanOffer=()=>invoke<{address:string;expires_seconds:number}>('create_lan_offer');
 export const reclaimResources=()=>invoke<void>('reclaim_resources');
 export const openContentUrl=(url:string)=>invoke<void>('open_content_url',{url});
