@@ -584,6 +584,7 @@ fn update_settings_inner(
     crate::productivity::native::set_exclusions(next_settings.productivity.excluded_apps.clone()).map_err(|e|e.to_string())?;
     *settings = next_settings.clone();
     drop(settings);
+    crate::system::appearance::apply(&app, &next_settings.appearance);
     prune_history_with(
         &state.repository,
         &state.image_store,

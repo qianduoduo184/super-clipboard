@@ -34,6 +34,7 @@ import {
 } from './lib/history-ui';
 import { applyThemeMode, getErrorMessage, mergeSettings, shouldCheckForUpdatesToday, toLocalDateString } from './lib/settings-model';
 import SettingsView from './features/settings/SettingsView';
+import { applyAppearance } from './lib/appearance';
 import ImagePreview from './components/ImagePreview';
 import TextPreview from './components/TextPreview';
 import {hideMainWindow, showMainWindow} from './lib/main-window';
@@ -420,6 +421,7 @@ export default function App() {
       .then((settings) => {
         const mergedSettings = mergeSettings(settings);
         applyThemeMode(mergedSettings.theme_mode);
+        applyAppearance(mergedSettings.appearance);
         setFeatureOptions(mergedSettings.productivity??defaultOptions);applyProductivityOptions(mergedSettings.productivity);
         setRecording(mergedSettings.recording_enabled);
         setPreviewEnabled(mergedSettings.preview_enabled);

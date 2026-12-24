@@ -117,6 +117,7 @@ test('createDefaultSettings returns product defaults', () => {
     autostart_enabled: false,
     preview_enabled: true,
     theme_mode: 'light',
+    appearance: { transparency: 50, blur: 24, motion: true },
     auto_update_enabled: false,
     last_update_check_date: null,
     nav_filters_config: {
@@ -138,6 +139,7 @@ test('mergeSettings keeps defaults for missing backend values', () => {
     autostart_enabled: false,
     preview_enabled: true,
     theme_mode: 'light',
+    appearance: { transparency: 50, blur: 24, motion: true },
     auto_update_enabled: false,
     last_update_check_date: null,
     nav_filters_config: {
@@ -218,6 +220,7 @@ test('mergeSettings preserves auto update values from backend', () => {
     autostart_enabled: false,
     preview_enabled: true,
     theme_mode: 'light',
+    appearance: { transparency: 50, blur: 24, motion: true },
     auto_update_enabled: true,
     last_update_check_date: '2026-06-10',
     nav_filters_config: {

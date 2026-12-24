@@ -188,6 +188,7 @@ fn main() {
             ));
 
             let loaded_settings = bootstrap_settings;
+            system::appearance::apply(app.handle(), &loaded_settings.appearance);
             let settings = Arc::new(Mutex::new(loaded_settings));
             productivity::native::set_exclusions(settings.lock().map_err(|e|anyhow::anyhow!(e.to_string()))?.productivity.excluded_apps.clone())?;
             let current_shortcut = Arc::new(Mutex::new(None));

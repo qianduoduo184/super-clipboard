@@ -53,6 +53,20 @@ impl Default for NavFiltersConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceSettings {
+    pub transparency: u8,
+    pub blur: u8,
+    pub motion: bool,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self { transparency: 50, blur: 24, motion: true }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSettings {
     pub recording_enabled: bool,
     pub max_history_items: i64,
@@ -65,6 +79,8 @@ pub struct AppSettings {
     pub preview_enabled: bool,
     #[serde(default)]
     pub theme_mode: ThemeMode,
+    #[serde(default)]
+    pub appearance: AppearanceSettings,
     #[serde(default)]
     pub auto_update_enabled: bool,
     #[serde(default)]
@@ -106,6 +122,7 @@ impl Default for AppSettings {
             autostart_enabled: false,
             preview_enabled: true,
             theme_mode: ThemeMode::Light,
+            appearance: AppearanceSettings::default(),
             auto_update_enabled: false,
             last_update_check_date: None,
             nav_filters_config: NavFiltersConfig::default(),
@@ -128,6 +145,7 @@ fn default_file_search_shortcut() -> String {
 impl AppSettings {
     pub fn validate(&self) -> anyhow::Result<()> {
         self.productivity.validate()?;
+        anyhow::ensure!(self.appearance.transparency <= 90 && self.appearance.blur <= 40, "透明度或模糊超出限制");
         crate::system::shortcuts::validate_shortcut(&self.global_shortcut)?;
         crate::system::shortcuts::validate_shortcut(&self.file_search_shortcut)?;
         crate::system::shortcuts::ensure_distinct_shortcuts(&self.global_shortcut, &self.file_search_shortcut)?;
@@ -185,6 +203,40 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_and_partial_appearance_settings_gain_glass_defaults() {
+        let mut value = serde_json::to_value(AppSettings::default()).unwrap();
+        value.as_object_mut().unwrap().remove("appearance");
+        let loaded: AppSettings = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.appearance.transparency, 50);
+        assert_eq!(loaded.appearance.blur, 24);
+        assert!(loaded.appearance.motion);
+        value["appearance"] = serde_json::json!({"blur": 0, "motion": false});
+        let loaded: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.appearance.transparency, 50);
+        assert_eq!(loaded.appearance.blur, 0);
+        assert!(!loaded.appearance.motion);
+    }
+
+    #[test]
+    fn appearance_settings_persist_and_reject_out_of_range_values() {
+        let path = std::env::temp_dir().join(format!("glass-settings-{}.json", uuid::Uuid::new_v4()));
+        let mut settings = AppSettings::default();
+        settings.appearance = AppearanceSettings { transparency: 90, blur: 0, motion: false };
+        settings.save(&path).unwrap();
+        let loaded = AppSettings::load(&path).unwrap();
+        assert_eq!(loaded.appearance.transparency, 90);
+        assert_eq!(loaded.appearance.blur, 0);
+        assert!(!loaded.appearance.motion);
+        settings.appearance.transparency = 91;
+        assert!(settings.save(&path).is_err());
+        settings.appearance.transparency = 50;
+        settings.appearance.blur = 41;
+        assert!(settings.save(&path).is_err());
+        assert_eq!(AppSettings::load(&path).unwrap().appearance.transparency, 90);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     #[cfg(windows)]

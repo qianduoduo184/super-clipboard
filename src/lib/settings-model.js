@@ -1,3 +1,5 @@
+import { defaultAppearance, normalizeAppearance } from './appearance.js';
+
 let removeSystemThemeListener;
 
 export function createDefaultSettings() {
@@ -10,6 +12,7 @@ export function createDefaultSettings() {
     autostart_enabled: false,
     preview_enabled: true,
     theme_mode: 'light',
+    appearance: defaultAppearance(),
     auto_update_enabled: false,
     last_update_check_date: null,
     nav_filters_config: {
@@ -25,6 +28,7 @@ export function mergeSettings(settings) {
   return {
     ...createDefaultSettings(),
     ...settings,
+    appearance: normalizeAppearance(settings?.appearance),
   };
 }
 

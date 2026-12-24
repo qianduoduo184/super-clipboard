@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { ArrowLeft, Database, Download, Eye, FileText, Filter, FolderOpen, HardDrive, Keyboard, Monitor, Moon, Power, Shield, Sun, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, Database, Download, Droplets, Eye, FileText, Filter, FolderOpen, HardDrive, Keyboard, Monitor, Moon, Power, Shield, Sparkles, Sun, Trash2, Upload, Waves } from 'lucide-react';
 import {
   checkForUpdates,
   clearHistory,
@@ -44,6 +44,7 @@ import { getBackupFormat } from '../../lib/backup-model';
 import SettingsTip from '../../components/SettingsTip';
 import {defaultFileSearchSettings} from '../../lib/file-search-model';
 import {createShortcutRecorder} from '../../lib/shortcut-recorder';
+import { applyAppearance, defaultAppearance, normalizeAppearance, type AppearanceSettings } from '../../lib/appearance';
 
 function SettingsLabel({label, tip}: {label: string; tip: string}) {
   return <strong className="setting-label">{label}<SettingsTip label={label} text={tip} /></strong>;
@@ -88,6 +89,24 @@ export default function SettingsView({
   const [detectedEverythingPath, setDetectedEverythingPath] = useState<string | null>(null);
   const [choosingEverything, setChoosingEverything] = useState(false);
   const choosingEverythingRef = useRef(false);
+  const [appearanceDraft, setAppearanceDraft] = useState(settings.appearance);
+
+  useEffect(() => {
+    setAppearanceDraft(settings.appearance);
+    applyAppearance(settings.appearance);
+  }, [settings.appearance]);
+
+  function previewAppearance(patch: Partial<AppearanceSettings>) {
+    const next = normalizeAppearance({...appearanceDraft, ...patch});
+    setAppearanceDraft(next);
+    applyAppearance(next);
+  }
+
+  function commitAppearance(patch: Partial<AppearanceSettings> = {}) {
+    const next = normalizeAppearance({...appearanceDraft, ...patch});
+    if (Object.keys(next).every(key => next[key as keyof AppearanceSettings] === settings.appearance[key as keyof AppearanceSettings])) return;
+    void saveSettings({...settings, appearance: next});
+  }
 
   useEffect(() => {
     shortcutRecorder.current.reset();
@@ -163,6 +182,14 @@ export default function SettingsView({
 
   async function saveSettings(nextSettings: AppSettings) {
     if (savingRef.current) return;
+    if (!isTauri()) {
+      setSettings(nextSettings);
+      applyThemeMode(nextSettings.theme_mode);
+      applyAppearance(nextSettings.appearance);
+      onSettingsChanged(nextSettings);
+      setStatus('仅在当前预览中生效；桌面应用会自动保存');
+      return;
+    }
     savingRef.current = true;
     setSavingSettings(true);
     setFailedSettings(null);
@@ -172,6 +199,7 @@ export default function SettingsView({
       const mergedSettings = mergeSettings(savedSettings);
       setSettings(mergedSettings);
       applyThemeMode(mergedSettings.theme_mode);
+      applyAppearance(mergedSettings.appearance);
       onRecordingLoaded(mergedSettings.recording_enabled);
       onSettingsChanged(mergedSettings);
       setStatus('设置已保存');
@@ -182,10 +210,14 @@ export default function SettingsView({
         const persisted = mergeSettings(await getSettings());
         setSettings(persisted);
         applyThemeMode(persisted.theme_mode);
+        applyAppearance(persisted.appearance);
         onRecordingLoaded(persisted.recording_enabled);
         onSettingsChanged(persisted);
         recovery = '已恢复为本地保存的设置';
-      } catch {}
+      } catch {
+        setAppearanceDraft(settings.appearance);
+        applyAppearance(settings.appearance);
+      }
       setStatus(`保存失败：${getErrorMessage(error, '无法连接本地服务')}。${recovery}，可重试`);
     } finally {
       savingRef.current = false;
@@ -574,7 +606,7 @@ export default function SettingsView({
         {failedSettings && <button className="workspace-button" disabled={savingSettings} onClick={() => void saveSettings(failedSettings)}>重试保存</button>}
       </section>
 
-      <nav className="settings-navigation" aria-label="设置分组">{[{id: 'general', label: '常规'}, {id: 'history', label: '记录规则'}, {id: 'shortcuts', label: '快捷键'}, {id: 'storage', label: '备份与存储'}, {id: 'about', label: '诊断与关于'}].map(group => <button key={group.id} className={settingsSection === group.id ? 'active' : ''} aria-pressed={settingsSection === group.id} aria-controls={`settings-${group.id}-title`} onClick={() => {setCapturingShortcut(null); setShortcutDraft(''); setShortcutError(''); setSettingsSection(group.id); document.querySelector('.settings-list')?.scrollTo(0, 0);}}>{group.label}</button>)}</nav>
+      <nav className="settings-navigation" aria-label="设置分组">{[{id: 'general', label: '常规'}, {id: 'appearance', label: '外观'}, {id: 'history', label: '记录规则'}, {id: 'shortcuts', label: '快捷键'}, {id: 'storage', label: '备份与存储'}, {id: 'about', label: '诊断与关于'}].map(group => <button key={group.id} className={settingsSection === group.id ? 'active' : ''} aria-pressed={settingsSection === group.id} aria-controls={`settings-${group.id}-title`} onClick={() => {setCapturingShortcut(null); setShortcutDraft(''); setShortcutError(''); setSettingsSection(group.id); document.querySelector('.settings-list')?.scrollTo(0, 0);}}>{group.label}</button>)}</nav>
       <fieldset className="settings-list" disabled={savingSettings || choosingEverything} aria-busy={savingSettings || choosingEverything}>
 <section className="settings-section" hidden={settingsSection !== 'general'} aria-labelledby="settings-general-title"><h2 id="settings-general-title" className="settings-section-title">常规</h2>
 <div className="setting-row theme-setting">
@@ -647,6 +679,18 @@ export default function SettingsView({
             <button aria-label="自动检测 Everything" onClick={() => void saveEverythingPath(null)}>自动检测</button>
           </div>
         </div>
+</section>
+<section className="settings-section appearance-section" hidden={settingsSection !== 'appearance'} aria-labelledby="settings-appearance-title">
+  <div className="appearance-heading"><h2 id="settings-appearance-title" className="settings-section-title">液态玻璃</h2><button className="appearance-reset" onClick={() => commitAppearance(defaultAppearance())}>恢复默认</button></div>
+  <div className="glass-preview" aria-label="液态玻璃效果预览">
+    <div className="glass-preview-card"><span className="glass-preview-icon"><Sparkles size={20} /></span><div><strong>轻盈，清晰，触手可及。</strong><p>Liquid Glass · 液态玻璃</p></div><span className="glass-preview-chip">Aa</span></div>
+    <span className="glass-preview-caption">拖动滑块，即时预览</span>
+  </div>
+  {([{key: 'transparency', label: '透明度', max: 90, unit: '%', icon: <Droplets size={18} />, tip: '默认 50%。0% 为不透明，最高 90%；文字和图标始终保持清晰。松开滑块后自动保存。'}, {key: 'blur', label: '背景模糊', max: 40, unit: 'px', icon: <Waves size={18} />, tip: '默认 24px，可调 0–40px。0 关闭模糊；Windows 桌面背景使用系统模糊，滑块调节界面玻璃模糊。'}] as const).map(control => <div className="setting-row glass-setting" key={control.key}>
+    <span className="setting-icon">{control.icon}</span><span><SettingsLabel label={control.label} tip={control.tip} /></span>
+    <div className="glass-slider-control"><input type="range" aria-label={control.label} min={0} max={control.max} step={1} value={appearanceDraft[control.key]} onChange={event => previewAppearance({[control.key]: Number(event.target.value)})} onPointerUp={event => commitAppearance({[control.key]: Number(event.currentTarget.value)})} onKeyUp={event => {if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) commitAppearance({[control.key]: Number(event.currentTarget.value)});}} onBlur={event => commitAppearance({[control.key]: Number(event.currentTarget.value)})} /><output>{appearanceDraft[control.key]}{control.unit}</output></div>
+  </div>)}
+  <label className="setting-row glass-setting"><span className="setting-icon"><Sparkles size={18} /></span><span><SettingsLabel label="界面动效" tip="轻柔的进入、切换和按压反馈。系统启用减少动态效果时，自动关闭动画。" /></span><input type="checkbox" checked={appearanceDraft.motion} onChange={event => commitAppearance({motion: event.target.checked})} /></label>
 </section>
 <section className="settings-section" hidden={settingsSection !== 'history'} aria-labelledby="settings-history-title"><h2 id="settings-history-title" className="settings-section-title">记录规则</h2>
 <label className="setting-row">
