@@ -6,6 +6,10 @@ use super::settings::AppearanceSettings;
 pub fn apply(app: &AppHandle, appearance: &AppearanceSettings) {
     #[cfg(windows)]
     if let Some(window) = app.get_webview_window("main") {
+        // CLI 2.0 does not accept a backgroundColor field in WindowConfig.
+        if let Err(error) = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0))) {
+            crate::diagnostics::warn(format!("appearance: transparent background unavailable: {error}"));
+        }
         let effects = if appearance.blur > 0 && appearance.transparency > 0 {
             Some(tauri::window::EffectsBuilder::new()
                 .effect(tauri::window::Effect::Blur)
