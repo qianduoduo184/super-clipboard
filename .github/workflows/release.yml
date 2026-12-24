@@ -73,6 +73,9 @@ jobs:
       - name: Run native window lifecycle regression
         run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example window_lifecycle_regression
 
+      - name: Run native appearance regression
+        run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example appearance_regression
+
       - name: Check updater signing secrets
         id: signing-secrets
         shell: pwsh
@@ -98,22 +101,21 @@ jobs:
           tagName: super-clipboard-v__VERSION__
           releaseName: super-clipboard v__VERSION__
           releaseBody: |
-            自动发版：由 GitHub Actions 验证并构建 Windows 安装包；配置签名 Secret 时同时提供签名更新产物。
+            自动发版：由 GitHub Actions 验证并构建 Windows 安装包。
 
             **版本**: v${{ steps.version.outputs.version }}
 
             本次更新：
-            - 新增独立设计的轻量液态玻璃主题，统一剪贴板、文件搜索、设置及弹层，保留紧凑布局。
-            - 默认 50% 透明、24px 界面模糊；「设置 → 外观」实时调节透明度（0～90%）、模糊（0～40px）和动效，松开滑块自动保存。
-            - Windows 主窗口启用透明背景与系统背景模糊；桌面模糊强度由 Windows 合成器决定，界面模糊设为 0 时关闭系统模糊。
-            - 兼容亮色、暗色、跟随系统和已有自定义强调色，提供恢复默认及保存失败回退，旧设置自动补齐外观默认值。
-            - 加入短暂的进入、切换和按压反馈，支持减少动态效果、减少透明度及高对比度；虚拟列表不逐条模糊，没有持续动画或新增动画依赖。
+            - 修复关于页和检查更新提示显示“未知版本”；补齐原生版本权限，并提供同次构建内嵌版本回退。
+            - 修复系统“减少透明度”强制覆盖应用内透明度和模糊设置；保留默认 50% 透明度、24px 界面模糊及原有保存和恢复功能。
+            - Windows 仅设置 WebView 透明背景，避免原生窗口忽略透明通道后绘制不透明黑色底层。
+            - 声明 MIT 开源许可，安装包随附许可文本，关于页显示 MIT，保留第三方许可声明。
 
-            本地验证：98 项前端测试、类型检查、生产构建、315 项 Rust 测试（8 项按原配置忽略）与四组亮暗模式/窗口尺寸的页面回归通过。正式安装包以本次 workflow 结果为准；Windows 桌面玻璃效果仍需实机确认。
+            页面回归覆盖实际版本权限、IPC 失败回退、检查更新提示和系统减少透明度下的有效材质；原生回归检查背景不透明问题与窗口生命周期。正式安装包以本次 workflow 检查和构建结果为准。
 
-            升级前请退出旧版进程并备份历史和有效设置。既有同步及安全限制继续适用，详见 docs/RELEASE_v1.1.23.md。
+            桌面模糊强度由 Windows 合成器决定。升级后请退出旧版进程，再对比彩色背景下的透明度和模糊表现。
 
-            本次详细说明：docs/RELEASE_v1.1.24.md。未配置签名 Secret 时只提供安装包，不生成自动更新签名产物。
+            详细说明：docs/RELEASE_v1.1.25.md。未配置签名 Secret 时只提供安装包，不生成自动更新签名产物。
           releaseDraft: false
           prerelease: false
 
@@ -137,22 +139,21 @@ jobs:
           tagName: super-clipboard-v__VERSION__
           releaseName: super-clipboard v__VERSION__
           releaseBody: |
-            自动发版：由 GitHub Actions 验证并构建 Windows 安装包；配置签名 Secret 时同时提供签名更新产物。
+            自动发版：由 GitHub Actions 验证并构建 Windows 安装包。
 
             **版本**: v${{ steps.version.outputs.version }}
 
             本次更新：
-            - 新增独立设计的轻量液态玻璃主题，统一剪贴板、文件搜索、设置及弹层，保留紧凑布局。
-            - 默认 50% 透明、24px 界面模糊；「设置 → 外观」实时调节透明度（0～90%）、模糊（0～40px）和动效，松开滑块自动保存。
-            - Windows 主窗口启用透明背景与系统背景模糊；桌面模糊强度由 Windows 合成器决定，界面模糊设为 0 时关闭系统模糊。
-            - 兼容亮色、暗色、跟随系统和已有自定义强调色，提供恢复默认及保存失败回退，旧设置自动补齐外观默认值。
-            - 加入短暂的进入、切换和按压反馈，支持减少动态效果、减少透明度及高对比度；虚拟列表不逐条模糊，没有持续动画或新增动画依赖。
+            - 修复关于页和检查更新提示显示“未知版本”；补齐原生版本权限，并提供同次构建内嵌版本回退。
+            - 修复系统“减少透明度”强制覆盖应用内透明度和模糊设置；保留默认 50% 透明度、24px 界面模糊及原有保存和恢复功能。
+            - Windows 仅设置 WebView 透明背景，避免原生窗口忽略透明通道后绘制不透明黑色底层。
+            - 声明 MIT 开源许可，安装包随附许可文本，关于页显示 MIT，保留第三方许可声明。
 
-            本地验证：98 项前端测试、类型检查、生产构建、315 项 Rust 测试（8 项按原配置忽略）与四组亮暗模式/窗口尺寸的页面回归通过。正式安装包以本次 workflow 结果为准；Windows 桌面玻璃效果仍需实机确认。
+            页面回归覆盖实际版本权限、IPC 失败回退、检查更新提示和系统减少透明度下的有效材质；原生回归检查背景不透明问题与窗口生命周期。正式安装包以本次 workflow 检查和构建结果为准。
 
-            升级前请退出旧版进程并备份历史和有效设置。既有同步及安全限制继续适用，详见 docs/RELEASE_v1.1.23.md。
+            桌面模糊强度由 Windows 合成器决定。升级后请退出旧版进程，再对比彩色背景下的透明度和模糊表现。
 
-            本次详细说明：docs/RELEASE_v1.1.24.md。未配置签名 Secret 时只提供安装包，不生成自动更新签名产物。
+            详细说明：docs/RELEASE_v1.1.25.md。未配置签名 Secret 时只提供安装包，不生成自动更新签名产物。
           releaseDraft: false
           prerelease: false
 

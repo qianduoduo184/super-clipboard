@@ -923,7 +923,7 @@ export default function SettingsView({
           <span className="setting-icon"><Shield size={18} /></span>
           <span>
             <strong>版本</strong>
-            <small>{appVersion || '加载中...'}</small>
+            <small>{appVersion || '加载中...'} · MIT License</small>
           </span>
         </div>
 <label className="setting-row">

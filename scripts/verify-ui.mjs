@@ -13,6 +13,7 @@ const base = `http://127.0.0.1:${port}`;
 const output = resolve('.tmp/ui-checks');
 await mkdir(output, {recursive: true});
 const manifest = JSON.parse(await readFile('package.json', 'utf8'));
+const permissions = JSON.parse(await readFile('src-tauri/capabilities/default.json', 'utf8')).permissions;
 const security = JSON.parse(await readFile('src-tauri/tauri.conf.json', 'utf8')).app.security;
 const defaults = createDefaultSettings();
 defaults.theme_mode = 'system';
@@ -96,7 +97,7 @@ try {
     page.setDefaultTimeout(7000);
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.route('**/__ui_media/**', route => route.fulfill(route.request().url().endsWith('/pdf') ? {contentType: 'application/pdf', body: pdf} : {contentType: 'image/png', body: image}));
-    await page.addInitScript(({defaults, version}) => {
+    await page.addInitScript(({defaults, version, permissions, failVersion}) => {
       window.isTauri = true;
       const records = [
         {id: 'text-1', hash: 'text-1', item_type: 'text', preview: '第一条文本记录', content: '第一条文本记录的完整内容', source_app: 'Notepad.exe', size_bytes: 40},
@@ -159,7 +160,11 @@ try {
             if (args.shortcut === state.settings[other]) throw new Error('剪贴板与文件搜索快捷键不能相同');
             state.settings[field] = args.shortcut; if (field === 'global_shortcut') state.clipboardShortcutActive = true; return structuredClone(state.settings);
           }
-          if (command === 'plugin:app|version') return version;
+          if (command === 'plugin:app|version') {
+            if (!permissions.includes('core:app:allow-version')) throw new Error('app.version not allowed by capability');
+            if (failVersion) throw new Error('simulated native version IPC failure');
+            return version;
+          }
           if (command === 'get_clipboard_status') return {blocked: false, message: '', required_additional: 0, revision: 0};
           if (command === 'search_items') {
             if (args.query === '缓存回归') {
@@ -221,10 +226,55 @@ try {
           throw new Error(`Unexpected test command: ${command}`);
         },
       };
-    }, {defaults, version: manifest.version});
+    }, {defaults, version: manifest.version, permissions, failVersion: profile.colorScheme === 'dark'});
     await page.goto(base, {waitUntil: 'domcontentloaded', timeout: 30000});
     await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor();
     await page.screenshot({path: resolve(output, `${profile.name}-glass-default.png`)});
+    {
+      // Windows can advertise reduced transparency even while the user explicitly
+      // adjusts this application's material. Their slider must still take effect.
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Emulation.setEmulatedMedia', {features: [
+        {name: 'prefers-color-scheme', value: profile.colorScheme},
+        {name: 'prefers-reduced-transparency', value: 'reduce'},
+      ]});
+      await page.getByRole('button', {name: '打开设置', exact: true}).click();
+      await page.getByRole('button', {name: '诊断与关于', exact: true}).click();
+      assert.equal(await page.locator('.setting-row').filter({has: page.getByText('版本', {exact: true})}).locator('small').textContent(), `v${manifest.version} · MIT License`, 'About must display the application version and license even if native IPC fails');
+      assert.ok(permissions.includes('core:app:allow-version'), 'the native version command must be authorized');
+      const updateDialog = page.waitForEvent('dialog').then(async dialog => {
+        assert.equal(dialog.message(), `当前已是最新版本（v${manifest.version}）`);
+        await dialog.accept();
+      });
+      await page.getByRole('button', {name: '检查', exact: true}).click();
+      await updateDialog;
+      await page.getByRole('button', {name: '外观', exact: true}).click();
+      for (const value of [90, 0, 50]) {
+        const slider = page.getByRole('slider', {name: '透明度', exact: true});
+        await slider.fill(String(value));
+        await slider.dispatchEvent('pointerup');
+        await page.locator('.settings-status.success').waitFor();
+        const alpha = await page.locator('.app-shell').evaluate(element => {
+          const canvas = document.createElement('canvas'); canvas.width = canvas.height = 1;
+          const context = canvas.getContext('2d'); context.fillStyle = getComputedStyle(element).backgroundColor;
+          context.fillRect(0, 0, 1, 1); return context.getImageData(0, 0, 1, 1).data[3] / 255;
+        });
+        assert.ok(Math.abs(alpha - (100 - value) / 100) < .005, `material alpha must match transparency ${value}: ${alpha}`);
+        assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor), 'rgba(0, 0, 0, 0)');
+        assert.equal(await page.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgba(0, 0, 0, 0)');
+      }
+      for (const value of [0, 40, 24]) {
+        const slider = page.getByRole('slider', {name: '背景模糊', exact: true});
+        await slider.fill(String(value)); await slider.dispatchEvent('pointerup');
+        await page.locator('.settings-status.success').waitFor();
+        assert.ok((await page.locator('.glass-preview-card').evaluate(element => getComputedStyle(element).backdropFilter)).includes(`blur(${value}px)`), 'the effective preview blur must honor manual settings with reduced transparency');
+      }
+      await page.screenshot({path: resolve(output, `${profile.name}-glass-reduced-transparency.png`)});
+      await cdp.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: profile.colorScheme}]});
+      await page.getByRole('button', {name: '返回上一页', exact: true}).click();
+      console.log(`PASS ${profile.name}: version capability and effective material transparency`);
+      if (process.env.UI_APPEARANCE_ONLY) {await context.close(); continue;}
+    }
     {
       await page.evaluate(() => {
         window.__uiFixture.deferFileSearch = true;
@@ -790,7 +840,7 @@ try {
       }
     }
     const aboutSection = page.locator('.settings-section[aria-labelledby="settings-about-title"]');
-    await aboutSection.getByText(`v${manifest.version}`, {exact: true}).waitFor();
+    await aboutSection.getByText(`v${manifest.version} · MIT License`, {exact: true}).waitFor();
     await aboutSection.getByText('自动检查更新', {exact: true}).waitFor();
     await aboutSection.getByText('手动检查更新', {exact: true}).waitFor();
     const automaticUpdate = aboutSection.getByRole('checkbox', {name: /自动检查更新/});
@@ -803,7 +853,7 @@ try {
     const updateDialog = new Promise(resolveDialog => page.once('dialog', async dialog => {const message = dialog.message(); await dialog.accept(); resolveDialog(message);}));
     await aboutSection.getByRole('button', {name: '检查', exact: true}).click();
     assert.ok((await updateDialog).includes(`当前已是最新版本（v${manifest.version}）`));
-    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'check_update').length), 1);
+    assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'check_update').length), 2, 'both About checks must reach the backend');
     assert.equal(await page.evaluate(() => window.__uiFixture.calls.filter(call => call.command === 'install_update').length), 0);
     await page.screenshot({path: resolve(output, `${profile.name}-settings-about.png`)});
     await page.getByRole('button', {name: '快捷键', exact: true}).click();

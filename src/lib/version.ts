@@ -7,19 +7,15 @@ export async function getCurrentVersion(): Promise<string> {
     return cachedVersion;
   }
 
+  let rawVersion: string;
   try {
-    const rawVersion = await getVersion();
-    // Format: "1.0.3+5" -> "v1.0.3 build 5"
-    const match = rawVersion.match(/^(\d+\.\d+\.\d+)\+(\d+)$/);
-    if (match) {
-      cachedVersion = `v${match[1]} build ${match[2]}`;
-    } else {
-      // Fallback for versions without build number
-      cachedVersion = `v${rawVersion}`;
-    }
-    return cachedVersion;
+    rawVersion = await getVersion();
   } catch (error) {
-    console.error('Failed to get app version:', error);
-    return '未知版本';
+    console.warn('Failed to get native app version; using bundled version:', error);
+    rawVersion = import.meta.env.VITE_APP_VERSION;
   }
+  // Format: "1.0.3+5" -> "v1.0.3 build 5".
+  const match = rawVersion.match(/^(\d+\.\d+\.\d+)\+(\d+)$/);
+  cachedVersion = match ? `v${match[1]} build ${match[2]}` : `v${rawVersion}`;
+  return cachedVersion;
 }

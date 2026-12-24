@@ -153,9 +153,8 @@ body { background: transparent; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
-@media (prefers-reduced-transparency: reduce) {
-  :root { --glass-opacity: 1 !important; --glass-blur: 0px !important; }
-}
+/* Application appearance settings take precedence over the system's reduced
+   transparency preference. Use 0% transparency here for an opaque material. */
 @media (forced-colors: active) {
   .app-shell, .glass-preview, .glass-preview-card, .settings-list { background: Canvas; backdrop-filter: none; box-shadow: none; }
 }

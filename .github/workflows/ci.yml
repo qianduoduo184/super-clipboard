@@ -50,3 +50,6 @@ jobs:
 
       - name: Run native window lifecycle regression
         run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example window_lifecycle_regression
+
+      - name: Run native appearance regression
+        run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example appearance_regression

@@ -6,8 +6,10 @@ use super::settings::AppearanceSettings;
 pub fn apply(app: &AppHandle, appearance: &AppearanceSettings) {
     #[cfg(windows)]
     if let Some(window) = app.get_webview_window("main") {
-        // CLI 2.0 does not accept a backgroundColor field in WindowConfig.
-        if let Err(error) = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0))) {
+        // CLI 2.0 does not accept backgroundColor in WindowConfig. Set only the
+        // WebView background: Windows ignores native background alpha and would
+        // paint an opaque black backing through the transparent material.
+        if let Err(error) = window.as_ref().set_background_color(Some(tauri::window::Color(0, 0, 0, 0))) {
             crate::diagnostics::warn(format!("appearance: transparent background unavailable: {error}"));
         }
         let effects = if appearance.blur > 0 && appearance.transparency > 0 {

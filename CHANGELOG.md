@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 ### Security
 
+## [1.1.25] - 2026-12-24
+
+### Fixed
+- Authorized native version reads and added a synchronized build version fallback for About and update checks.
+- Honored application transparency and blur settings when Windows requests reduced transparency.
+- Removed the opaque native background beneath the transparent WebView.
+
+### Added
+- MIT license declaration in project/package metadata, About, README and installer resources.
+- Regressions for effective material styles, version IPC failure and native background painting.
+
 ## [1.1.22] - 2026-12-18
 
 ### Fixed

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "super-clipboard",
-  "version": "1.1.24",
+  "version": "1.1.25",
   "identifier": "app.superclipboard.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -33,12 +33,15 @@
     }
   },
   "bundle": {
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
     "active": true,
     "targets": [
       "nsis"
     ],
     "createUpdaterArtifacts": true,
     "resources": {
+      "../LICENSE": "licenses/super-clipboard-MIT.txt",
       "resources/file-search/": "file-search/",
       "nsis/TAURI-LICENSE-MIT": "licenses/TAURI-NSIS-MIT.txt"
     },

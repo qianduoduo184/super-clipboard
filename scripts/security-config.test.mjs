@@ -6,6 +6,11 @@ const config = JSON.parse(read('src-tauri/tauri.conf.json'));
 const main = JSON.parse(read('src-tauri/capabilities/default.json'));
 const auxiliary = JSON.parse(read('src-tauri/capabilities/auxiliary.json'));
 
+test('main window can read the native version without broad app permissions', () => {
+  assert(main.permissions.includes('core:app:allow-version'));
+  assert(!main.permissions.includes('core:app:default'));
+});
+
 test('application ACL covers exactly the registered production commands', () => {
   const handler = read('src-tauri/src/main.rs').split('.invoke_handler(tauri::generate_handler![')[1].split('])')[0];
   const commands = [...handler.matchAll(/commands::([a-z_]+)/g)].map(m=>m[1]).sort();
