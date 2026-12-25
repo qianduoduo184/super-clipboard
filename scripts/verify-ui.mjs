@@ -229,7 +229,15 @@ try {
     }, {defaults, version: manifest.version, permissions, failVersion: profile.colorScheme === 'dark'});
     await page.goto(base, {waitUntil: 'domcontentloaded', timeout: 30000});
     await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor();
-    await page.screenshot({path: resolve(output, `${profile.name}-glass-default.png`)});
+    const assertStandardTheme = async () => {
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.appearance), 'standard');
+      assert.equal(await page.locator('.app-shell').evaluate(element => getComputedStyle(element).backdropFilter), 'none');
+      assert.equal(await page.locator('.app-shell').evaluate(element => getComputedStyle(element).animationName), 'none');
+      assert.ok(!(await page.locator('.app-shell').evaluate(element => getComputedStyle(element).backgroundColor)).startsWith('rgba'), 'standard material must be opaque');
+      assert.notEqual(await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor), 'rgba(0, 0, 0, 0)');
+    };
+    await assertStandardTheme();
+    await page.screenshot({path: resolve(output, `${profile.name}-standard-default.png`)});
     {
       // Windows can advertise reduced transparency even while the user explicitly
       // adjusts this application's material. Their slider must still take effect.
@@ -249,6 +257,10 @@ try {
       await page.getByRole('button', {name: '检查', exact: true}).click();
       await updateDialog;
       await page.getByRole('button', {name: '外观', exact: true}).click();
+      assert.equal(await page.getByRole('slider', {name: '透明度', exact: true}).count(), 0, 'standard theme has no glass controls');
+      await page.getByRole('button', {name: '液态玻璃', exact: true}).click();
+      await page.locator('.settings-status.success').waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.appearance), 'glass');
       for (const value of [90, 0, 50]) {
         const slider = page.getByRole('slider', {name: '透明度', exact: true});
         await slider.fill(String(value));
@@ -270,6 +282,24 @@ try {
         assert.ok((await page.locator('.glass-preview-card').evaluate(element => getComputedStyle(element).backdropFilter)).includes(`blur(${value}px)`), 'the effective preview blur must honor manual settings with reduced transparency');
       }
       await page.screenshot({path: resolve(output, `${profile.name}-glass-reduced-transparency.png`)});
+      await page.evaluate(() => {window.__uiFixture.failSave = true;});
+      await page.getByRole('button', {name: '标准主题', exact: true}).click();
+      await page.locator('.settings-status.error').waitFor();
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.appearance), 'glass', 'failed theme saves must retain the saved material');
+      await page.evaluate(() => {window.__uiFixture.failSave = false;});
+      await page.getByRole('button', {name: '重试保存', exact: true}).click();
+      await page.locator('.settings-status.success').waitFor();
+      await assertStandardTheme();
+      assert.equal(await page.getByRole('slider', {name: '透明度', exact: true}).count(), 0);
+      await page.getByRole('button', {name: '返回上一页', exact: true}).click();
+      await page.getByRole('button', {name: '打开设置', exact: true}).click();
+      await page.getByRole('button', {name: '外观', exact: true}).click();
+      await assertStandardTheme();
+      assert.equal(await page.getByRole('button', {name: '标准主题', exact: true}).getAttribute('aria-pressed'), 'true', 'theme selection must survive reopening settings');
+      await page.getByRole('button', {name: '液态玻璃', exact: true}).click();
+      await page.locator('.settings-status.success').waitFor();
+      assert.equal(await page.getByRole('slider', {name: '透明度', exact: true}).inputValue(), '50');
+      assert.equal(await page.getByRole('slider', {name: '背景模糊', exact: true}).inputValue(), '24');
       await cdp.send('Emulation.setEmulatedMedia', {features: [{name: 'prefers-color-scheme', value: profile.colorScheme}]});
       await page.getByRole('button', {name: '返回上一页', exact: true}).click();
       console.log(`PASS ${profile.name}: version capability and effective material transparency`);
@@ -785,7 +815,7 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--glass-opacity')), '0.25');
     await page.getByRole('button', {name: '恢复默认', exact: true}).click();
     await page.locator('.settings-status.success').waitFor();
-    assert.deepEqual(await page.evaluate(() => window.__uiFixture.settings.appearance), {transparency: 50, blur: 24, motion: true});
+    assert.deepEqual(await page.evaluate(() => window.__uiFixture.settings.appearance), {theme: 'glass', transparency: 50, blur: 24, motion: true});
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
     await page.screenshot({path: resolve(output, `${profile.name}-settings-appearance.png`)});
     await page.getByRole('button', {name: '常规', exact: true}).click();

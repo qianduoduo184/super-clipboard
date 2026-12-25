@@ -1490,3 +1490,8 @@ select:focus-visible,
 .sticker-content img { display: block; }
 .sticker-content pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
 .edge-dock { display: grid; gap: 4px; padding: 6px; background: var(--panel); height: 100vh; }
+
+/* Shared appearance settings; glass visuals are scoped to their theme. */
+.appearance-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.appearance-reset { border: 0; background: transparent; color: var(--primary); padding: 7px 8px; border-radius: 8px; font-size: 12px; }
+.appearance-reset:hover { background: var(--primary-soft); }

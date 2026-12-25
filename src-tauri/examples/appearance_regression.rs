@@ -5,7 +5,9 @@ mod diagnostics {
 }
 mod system {
     pub mod settings {
-        pub struct AppearanceSettings { pub transparency: u8, pub blur: u8 }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub enum AppearanceTheme { Standard, Glass }
+        pub struct AppearanceSettings { pub theme: AppearanceTheme, pub transparency: u8, pub blur: u8 }
     }
     pub mod appearance { include!("../src/system/appearance.rs"); }
 }
@@ -28,11 +30,12 @@ fn main() {
         });
         let handle = app.handle().clone();
         std::thread::spawn(move || {
-            for blur in [0, 24, 0] {
+            use system::settings::AppearanceTheme::{Glass, Standard};
+            for (theme, blur) in [(Glass, 0), (Glass, 24), (Standard, 24), (Glass, 24), (Glass, 0)] {
                 let target = handle.clone();
                 let (tx, rx) = mpsc::channel();
                 handle.run_on_main_thread(move || {
-                    system::appearance::apply(&target, &system::settings::AppearanceSettings { transparency: 90, blur });
+                    system::appearance::apply(&target, &system::settings::AppearanceSettings { theme, transparency: 90, blur });
                     tx.send(()).unwrap();
                 }).unwrap();
                 rx.recv_timeout(Duration::from_secs(3)).unwrap();
@@ -56,10 +59,10 @@ fn main() {
                     tx.send(pixel == marker).unwrap();
                 }).unwrap();
                 if !rx.recv_timeout(Duration::from_secs(3)).unwrap() {
-                    eprintln!("FAIL: appearance with blur {blur} painted an opaque native backing");
+                    eprintln!("FAIL: {theme:?} theme with blur {blur} painted an opaque native backing");
                     std::process::exit(1);
                 }
-                println!("PASS: transparency 90%, blur {blur}: native backing remains unpainted");
+                println!("PASS: {theme:?} theme, transparency 90%, blur {blur}: native backing remains unpainted");
             }
             std::process::exit(0);
         });

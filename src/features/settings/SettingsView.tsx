@@ -681,7 +681,15 @@ export default function SettingsView({
         </div>
 </section>
 <section className="settings-section appearance-section" hidden={settingsSection !== 'appearance'} aria-labelledby="settings-appearance-title">
-  <div className="appearance-heading"><h2 id="settings-appearance-title" className="settings-section-title">液态玻璃</h2><button className="appearance-reset" onClick={() => commitAppearance(defaultAppearance())}>恢复默认</button></div>
+  <div className="appearance-heading"><h2 id="settings-appearance-title" className="settings-section-title">外观</h2>{settings.appearance.theme === 'glass' && <button className="appearance-reset" onClick={() => commitAppearance({...defaultAppearance(), theme: 'glass'})}>恢复默认</button>}</div>
+  <div className="setting-row">
+    <span className="setting-icon"><Sparkles size={18} /></span>
+    <span><strong>外观主题</strong><small>液态玻璃是独立主题；亮暗模式在「常规」中选择。</small></span>
+    <div className="segmented-control" role="group" aria-label="外观主题">
+      {([{value: 'standard', label: '标准主题'}, {value: 'glass', label: '液态玻璃'}] as const).map(theme => <button key={theme.value} className={settings.appearance.theme === theme.value ? 'active' : ''} aria-pressed={settings.appearance.theme === theme.value} onClick={() => void saveSettings({...settings, appearance: {...settings.appearance, theme: theme.value}})}>{theme.label}</button>)}
+    </div>
+  </div>
+  {settings.appearance.theme === 'glass' && <>
   <div className="glass-preview" aria-label="液态玻璃效果预览">
     <div className="glass-preview-card"><span className="glass-preview-icon"><Sparkles size={20} /></span><div><strong>轻盈，清晰，触手可及。</strong><p>Liquid Glass · 液态玻璃</p></div><span className="glass-preview-chip">Aa</span></div>
     <span className="glass-preview-caption">拖动滑块，即时预览</span>
@@ -691,6 +699,7 @@ export default function SettingsView({
     <div className="glass-slider-control"><input type="range" aria-label={control.label} min={0} max={control.max} step={1} value={appearanceDraft[control.key]} onChange={event => previewAppearance({[control.key]: Number(event.target.value)})} onPointerUp={event => commitAppearance({[control.key]: Number(event.currentTarget.value)})} onKeyUp={event => {if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) commitAppearance({[control.key]: Number(event.currentTarget.value)});}} onBlur={event => commitAppearance({[control.key]: Number(event.currentTarget.value)})} /><output>{appearanceDraft[control.key]}{control.unit}</output></div>
   </div>)}
   <label className="setting-row glass-setting"><span className="setting-icon"><Sparkles size={18} /></span><span><SettingsLabel label="界面动效" tip="轻柔的进入、切换和按压反馈。系统启用减少动态效果时，自动关闭动画。" /></span><input type="checkbox" checked={appearanceDraft.motion} onChange={event => commitAppearance({motion: event.target.checked})} /></label>
+  </>}
 </section>
 <section className="settings-section" hidden={settingsSection !== 'history'} aria-labelledby="settings-history-title"><h2 id="settings-history-title" className="settings-section-title">记录规则</h2>
 <label className="setting-row">

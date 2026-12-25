@@ -52,9 +52,18 @@ impl Default for NavFiltersConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppearanceTheme {
+    #[default]
+    Standard,
+    Glass,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
+    pub theme: AppearanceTheme,
     pub transparency: u8,
     pub blur: u8,
     pub motion: bool,
@@ -62,7 +71,7 @@ pub struct AppearanceSettings {
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
-        Self { transparency: 50, blur: 24, motion: true }
+        Self { theme: AppearanceTheme::Standard, transparency: 50, blur: 24, motion: true }
     }
 }
 
@@ -205,15 +214,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn legacy_and_partial_appearance_settings_gain_glass_defaults() {
+    fn legacy_and_partial_appearance_settings_use_standard_theme_and_retain_glass_values() {
         let mut value = serde_json::to_value(AppSettings::default()).unwrap();
         value.as_object_mut().unwrap().remove("appearance");
         let loaded: AppSettings = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.appearance.theme, AppearanceTheme::Standard);
         assert_eq!(loaded.appearance.transparency, 50);
         assert_eq!(loaded.appearance.blur, 24);
         assert!(loaded.appearance.motion);
         value["appearance"] = serde_json::json!({"blur": 0, "motion": false});
         let loaded: AppSettings = serde_json::from_value(value).unwrap();
+        assert_eq!(loaded.appearance.theme, AppearanceTheme::Standard);
         assert_eq!(loaded.appearance.transparency, 50);
         assert_eq!(loaded.appearance.blur, 0);
         assert!(!loaded.appearance.motion);
@@ -223,9 +234,17 @@ mod tests {
     fn appearance_settings_persist_and_reject_out_of_range_values() {
         let path = std::env::temp_dir().join(format!("glass-settings-{}.json", uuid::Uuid::new_v4()));
         let mut settings = AppSettings::default();
-        settings.appearance = AppearanceSettings { transparency: 90, blur: 0, motion: false };
+        settings.appearance = AppearanceSettings { theme: AppearanceTheme::Glass, transparency: 90, blur: 0, motion: false };
         settings.save(&path).unwrap();
         let loaded = AppSettings::load(&path).unwrap();
+        assert_eq!(loaded.appearance.theme, AppearanceTheme::Glass);
+        assert_eq!(loaded.appearance.transparency, 90);
+        assert_eq!(loaded.appearance.blur, 0);
+        assert!(!loaded.appearance.motion);
+        settings.appearance.theme = AppearanceTheme::Standard;
+        settings.save(&path).unwrap();
+        let loaded = AppSettings::load(&path).unwrap();
+        assert_eq!(loaded.appearance.theme, AppearanceTheme::Standard);
         assert_eq!(loaded.appearance.transparency, 90);
         assert_eq!(loaded.appearance.blur, 0);
         assert!(!loaded.appearance.motion);

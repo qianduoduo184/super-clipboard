@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 ### Security
 
+## [1.1.26] - 2026-12-25
+
+### Changed
+- Made liquid glass an optional theme and restored the opaque standard theme as the default.
+- Scoped glass colors, shapes, shadows, motion and native blur to the selected glass theme.
+- Showed glass controls only for that theme, retaining parameters across theme switches and failed saves.
+
 ## [1.1.25] - 2026-12-24
 
 ### Fixed

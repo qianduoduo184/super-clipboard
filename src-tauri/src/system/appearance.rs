@@ -1,5 +1,5 @@
 use tauri::{AppHandle, Manager};
-use super::settings::AppearanceSettings;
+use super::settings::{AppearanceSettings, AppearanceTheme};
 
 /// Desktop blur uses the Windows compositor; CSS controls the in-window material.
 /// An unavailable system effect must not prevent settings from being saved.
@@ -12,7 +12,7 @@ pub fn apply(app: &AppHandle, appearance: &AppearanceSettings) {
         if let Err(error) = window.as_ref().set_background_color(Some(tauri::window::Color(0, 0, 0, 0))) {
             crate::diagnostics::warn(format!("appearance: transparent background unavailable: {error}"));
         }
-        let effects = if appearance.blur > 0 && appearance.transparency > 0 {
+        let effects = if appearance.theme == AppearanceTheme::Glass && appearance.blur > 0 && appearance.transparency > 0 {
             Some(tauri::window::EffectsBuilder::new()
                 .effect(tauri::window::Effect::Blur)
                 .color(tauri::window::Color(0, 0, 0, 0))
