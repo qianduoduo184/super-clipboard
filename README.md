@@ -2,7 +2,7 @@
 
 super-clipboard 是一个 Windows 优先、高性能、独立运行的剪贴板管理应用。通过「点击即粘贴」的交互模式，实现快速访问剪贴板历史并自动粘贴到当前应用。
 
-**当前仓库版本：v1.1.27**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
+**当前仓库版本：v1.1.28**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
 
 [![Release](https://img.shields.io/github/v/release/qianduoduo184/super-clipboard)](https://github.com/qianduoduo184/super-clipboard/releases)
 [![CI](https://github.com/qianduoduo184/super-clipboard/actions/workflows/ci.yml/badge.svg)](https://github.com/qianduoduo184/super-clipboard/actions)
@@ -355,7 +355,14 @@ chore: 构建/工具链相关
 - 自定义日志目录在启动生效，错误回退与实际路径可通过诊断日志确认。
 - NSIS 改为简体中文，完成页记忆桌面快捷方式与运行选项；旧 TODO 已归档并整理。
 
-### v1.1.27（当前仓库版本）
+### v1.1.28（当前仓库版本）
+
+- 修复普通键逻辑状态残留（实机观察到 F22）持续阻塞 Ctrl 双击；普通键按最近事件过期，启动仅采样修饰键。
+- 使用 Windows 输入事件时间判断短按，回调不等待注册锁；监听线程定期替换钩子并维护遗漏松开状态。
+- 真实 Windows 输入验证钩子连续三次丢失后的恢复，以及替换期间正在进行的 Ctrl 双击。
+- 详细原因、负对照与验证边界见 [v1.1.28 发布说明](docs/RELEASE_v1.1.28.md)。
+
+### v1.1.27
 
 - 修复漏掉按键松开事件后，长时间无法通过双击 Ctrl 唤起剪贴板。
 - 单条与批量粘贴共用执行保护，忽略按住 Enter / Ctrl 数字产生的重复事件。

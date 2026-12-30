@@ -70,6 +70,9 @@ jobs:
       - name: Run Rust tests
         run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
+      - name: Run native keyboard hook regression
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml native_double_ctrl_recovers_after_hook_loss -- --ignored --test-threads=1 --nocapture
+
       - name: Run native window lifecycle regression
         run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example window_lifecycle_regression
 
@@ -106,14 +109,14 @@ jobs:
             **版本**: v${{ steps.version.outputs.version }}
 
             本次更新：
-            - 修复漏掉按键松开事件后，长时间无法通过双击 Ctrl 唤起剪贴板；真正按住其他键、长按与自动重复仍不会触发。
-            - 单条、数字快捷键和批量粘贴共用执行保护，阻止并发请求；忽略按住 Enter / Ctrl 数字产生的重复事件。
-            - 粘贴失败恢复窗口时校验原生操作序号，用户关闭或重新唤起后，旧请求不再弹窗；Esc 可阻断迟到恢复。
-            - 粘贴期间的目标切换不再触发重复失焦隐藏，失败恢复通过原生流程统一聚焦。
+            - 修复逻辑 F22 等普通键残留持续阻塞 Ctrl 双击；启动仅采样修饰键，普通键按最近输入事件过期。
+            - 使用 Windows 输入事件时间判断短按，回调不等待注册锁，避免延迟误判与阻塞。
+            - 监听线程每秒维护状态并替换钩子，保留正在进行的手势，支持钩子丢失后恢复。
+            - 保留此前的粘贴执行保护、重复按键过滤和关闭后的过期窗口恢复阻断。
 
-            页面回归覆盖重复按键、单条/批量并发及关闭后的迟到失败；原生回归覆盖遗漏松开事件、真实窗口恢复及关闭后阻断旧恢复。正式安装包以本次 workflow 检查和构建结果为准。
+            原生回归使用真实 Windows 输入，覆盖连续三次钩子丢失后恢复及替换期间的双击；关闭恢复的负对照确实失败。另覆盖 F22 残留、延迟回调、注册锁竞争和时间回绕。正式安装包以本次 workflow 检查和构建结果为准。
 
-            升级前请从托盘退出旧版进程。详细说明：docs/RELEASE_v1.1.27.md。未配置签名 Secret 时只提供安装包，不生成自动更新签名产物。
+            升级前请从托盘退出旧版进程。详细说明：docs/RELEASE_v1.1.28.md。未配置签名 Secret 时只提供安装包，不生成自动更新签名产物。
           releaseDraft: false
           prerelease: false
 
@@ -142,14 +145,14 @@ jobs:
             **版本**: v${{ steps.version.outputs.version }}
 
             本次更新：
-            - 修复漏掉按键松开事件后，长时间无法通过双击 Ctrl 唤起剪贴板；真正按住其他键、长按与自动重复仍不会触发。
-            - 单条、数字快捷键和批量粘贴共用执行保护，阻止并发请求；忽略按住 Enter / Ctrl 数字产生的重复事件。
-            - 粘贴失败恢复窗口时校验原生操作序号，用户关闭或重新唤起后，旧请求不再弹窗；Esc 可阻断迟到恢复。
-            - 粘贴期间的目标切换不再触发重复失焦隐藏，失败恢复通过原生流程统一聚焦。
+            - 修复逻辑 F22 等普通键残留持续阻塞 Ctrl 双击；启动仅采样修饰键，普通键按最近输入事件过期。
+            - 使用 Windows 输入事件时间判断短按，回调不等待注册锁，避免延迟误判与阻塞。
+            - 监听线程每秒维护状态并替换钩子，保留正在进行的手势，支持钩子丢失后恢复。
+            - 保留此前的粘贴执行保护、重复按键过滤和关闭后的过期窗口恢复阻断。
 
-            页面回归覆盖重复按键、单条/批量并发及关闭后的迟到失败；原生回归覆盖遗漏松开事件、真实窗口恢复及关闭后阻断旧恢复。正式安装包以本次 workflow 检查和构建结果为准。
+            原生回归使用真实 Windows 输入，覆盖连续三次钩子丢失后恢复及替换期间的双击；关闭恢复的负对照确实失败。另覆盖 F22 残留、延迟回调、注册锁竞争和时间回绕。正式安装包以本次 workflow 检查和构建结果为准。
 
-            升级前请从托盘退出旧版进程。详细说明：docs/RELEASE_v1.1.27.md。未配置签名 Secret 时只提供安装包，不生成自动更新签名产物。
+            升级前请从托盘退出旧版进程。详细说明：docs/RELEASE_v1.1.28.md。未配置签名 Secret 时只提供安装包，不生成自动更新签名产物。
           releaseDraft: false
           prerelease: false
 

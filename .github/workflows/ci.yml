@@ -48,6 +48,9 @@ jobs:
       - name: Run Rust tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
+      - name: Run native keyboard hook regression
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml native_double_ctrl_recovers_after_hook_loss -- --ignored --test-threads=1 --nocapture
+
       - name: Run native window lifecycle regression
         run: cargo run --locked --manifest-path src-tauri/Cargo.toml --example window_lifecycle_regression
 

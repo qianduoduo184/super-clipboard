@@ -8,13 +8,13 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_SHIFT, VK_LSHIFT,
-    VK_RSHIFT, VK_MENU, VK_LWIN, VK_RWIN, VK_SPACE,
+    VK_RSHIFT, VK_MENU, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN, VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, PeekMessageW,
     PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, KBDLLHOOKSTRUCT,
     LLKHF_ALTDOWN, LLKHF_INJECTED, MSG, PM_NOREMOVE, WH_KEYBOARD_LL,
-    WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, SetTimer, KillTimer,
 };
 
 use super::gesture::CtrlDoubleTap;
@@ -23,7 +23,7 @@ use super::{activate, ShortcutTarget};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NativeShortcut { AltSpace, DoubleCtrl }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Registry {
     alt_space: Option<ShortcutTarget>,
     double_ctrl: Option<ShortcutTarget>,
@@ -48,6 +48,8 @@ impl Registry {
 enum Action {
     Activate(ShortcutTarget, NativeShortcut),
     Capture(ShortcutTarget, &'static str),
+    #[cfg(test)]
+    HookLost,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -55,10 +57,11 @@ struct CaptureEvent<'a> { target: ShortcutTarget, shortcut: &'a str }
 
 struct HookContext {
     registry: Arc<Mutex<Registry>>,
+    snapshot: Registry,
     events: mpsc::Sender<Action>,
     tracker: CtrlDoubleTap,
     swallowed_space: bool,
-    started: Instant,
+    last_event: Instant,
     generation: u64,
     last_capture: Option<ShortcutTarget>,
 }
@@ -85,6 +88,8 @@ impl NativeShortcuts {
                     Action::Activate(target, kind) => state.foreground_capture().is_none()
                         && *state.slot(*kind) == Some(*target),
                     Action::Capture(target, _) => state.foreground_capture() == Some(*target),
+                    #[cfg(test)]
+                    Action::HookLost => false,
                 }).unwrap_or(false);
                 if !allowed { continue; }
                 match action {
@@ -92,40 +97,12 @@ impl NativeShortcuts {
                     Action::Capture(target, shortcut) => {
                         let _ = app.emit("shortcut-captured", CaptureEvent { target, shortcut });
                     }
+                    #[cfg(test)]
+                    Action::HookLost => {},
                 }
             }
         })?;
-        let (ready, result) = mpsc::sync_channel(1);
-        let hook_registry = registry.clone();
-        std::thread::Builder::new().name("shortcut-keyboard".into()).spawn(move || unsafe {
-            let mut message: MSG = std::mem::zeroed();
-            // Create a message queue before publishing the thread ID for shutdown.
-            PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
-            let mut tracker = CtrlDoubleTap::default();
-            for key in 8..=254u16 {
-                if key != VK_CONTROL && key != VK_SHIFT && key != VK_MENU
-                    && GetAsyncKeyState(key as i32) < 0 {
-                    tracker.seed_pressed(key);
-                }
-            }
-            CONTEXT.with(|context| *context.borrow_mut() = Some(HookContext {
-                registry: hook_registry, events, tracker, swallowed_space: false, started: Instant::now(),
-                generation: 0, last_capture: None,
-            }));
-            let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), GetModuleHandleW(std::ptr::null()), 0);
-            if hook.is_null() {
-                let _ = ready.send(Err(std::io::Error::last_os_error()));
-            } else {
-                if ready.send(Ok(GetCurrentThreadId())).is_ok() {
-                    while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
-                        DispatchMessageW(&message);
-                    }
-                }
-                UnhookWindowsHookEx(hook);
-            }
-            CONTEXT.with(|context| *context.borrow_mut() = None);
-        })?;
-        let thread_id = result.recv_timeout(Duration::from_secs(3))??;
+        let thread_id = start_keyboard_listener(registry.clone(), events)?;
         crate::diagnostics::info(format!("shortcuts: native keyboard hook ready thread_id={thread_id}"));
         Ok(Self { registry, thread_id })
     }
@@ -175,6 +152,89 @@ impl Drop for NativeShortcuts {
     }
 }
 
+fn start_keyboard_listener(registry: Arc<Mutex<Registry>>, events: mpsc::Sender<Action>) -> anyhow::Result<u32> {
+    let (ready, result) = mpsc::sync_channel(1);
+    std::thread::Builder::new().name("shortcut-keyboard".into()).spawn(move || unsafe {
+        let mut message: MSG = std::mem::zeroed();
+        PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+        let mut tracker = CtrlDoubleTap::default();
+        for key in [VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN] {
+            if GetAsyncKeyState(key as i32) < 0 {
+                tracker.seed_pressed(key);
+            }
+        }
+        let snapshot = registry.lock().map(|state| *state).unwrap_or_default();
+        CONTEXT.with(|context| *context.borrow_mut() = Some(HookContext {
+            registry, snapshot, events, tracker, swallowed_space: false, last_event: Instant::now(),
+            generation: 0, last_capture: None,
+        }));
+        let mut hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), GetModuleHandleW(std::ptr::null()), 0);
+        let timer = SetTimer(std::ptr::null_mut(), 0, 1000, None);
+        // Negative control for the native regression; absent from production.
+        #[cfg(test)]
+        let refresh_enabled = std::env::var_os("SC_TEST_DISABLE_HOOK_REPAIR").is_none();
+        #[cfg(not(test))]
+        let refresh_enabled = true;
+        if hook.is_null() || timer == 0 {
+            let _ = ready.send(Err(std::io::Error::last_os_error()));
+        } else {
+            if ready.send(Ok(GetCurrentThreadId())).is_ok() {
+                while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
+                    #[cfg(test)]
+                    if message.message == TEST_DROP_HOOK {
+                        // Deterministically lose this listener's actual Windows hook.
+                        // Suspension alone does not reliably make Windows drop it.
+                        if !hook.is_null() {
+                            assert_ne!(UnhookWindowsHookEx(hook), 0);
+                            hook = std::ptr::null_mut();
+                        }
+                        CONTEXT.with(|context| {
+                            if let Some(context) = context.borrow_mut().as_mut() {
+                                context.tracker.reset_taps();
+                                let _ = context.events.send(Action::HookLost);
+                            }
+                        });
+                        continue;
+                    }
+                    if message.message == WM_TIMER && message.wParam == timer {
+                        CONTEXT.with(|context| {
+                            if let Some(context) = context.borrow_mut().as_mut() {
+                                // Poll outside LowLevelKeyboardProc, with a grace period
+                                // for complete gestures that are still being delivered.
+                                context.tracker.reconcile_pressed(message.time as u64, |key| GetAsyncKeyState(key as i32) < 0);
+                                if context.last_event.elapsed() > Duration::from_millis(400) {context.tracker.reset_taps();}
+                            }
+                        });
+                        if !refresh_enabled {continue;}
+                        // Windows offers no liveness query after silently dropping a
+                        // low-level hook. Replace it on this same message-loop thread,
+                        // preserving the gesture state and without an input gap.
+                        let replacement = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), GetModuleHandleW(std::ptr::null()), 0);
+                        if replacement.is_null() {
+                            crate::diagnostics::warn("shortcuts: native keyboard hook refresh failed; will retry");
+                        } else {
+                            if !hook.is_null() && UnhookWindowsHookEx(hook) == 0 {
+                                crate::diagnostics::warn("shortcuts: previous keyboard hook could not be unregistered during refresh");
+                            }
+                            hook = replacement;
+                        }
+                    } else {DispatchMessageW(&message);}
+                }
+            }
+        }
+        if timer != 0 {KillTimer(std::ptr::null_mut(), timer);}
+        if !hook.is_null() {UnhookWindowsHookEx(hook);}
+        CONTEXT.with(|context| *context.borrow_mut() = None);
+    })?;
+    Ok(result.recv_timeout(Duration::from_secs(3))??)
+}
+
+#[cfg(test)]
+const TEST_KEY_MARKER: usize = 0x5343_5445;
+
+#[cfg(test)]
+const TEST_DROP_HOOK: u32 = windows_sys::Win32::UI::WindowsAndMessaging::WM_APP + 0x53;
+
 unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_SYSKEYUP) {
         let event = &*(lparam as *const KBDLLHOOKSTRUCT);
@@ -182,6 +242,8 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
             let mut context = context.borrow_mut();
             context.as_mut().is_some_and(|context| context.process(event, wparam as u32))
         });
+        #[cfg(test)]
+        if event.dwExtraInfo == TEST_KEY_MARKER {return 1;}
         if blocked { return 1; }
     }
     CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
@@ -189,19 +251,13 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
 
 impl HookContext {
     fn process(&mut self, event: &KBDLLHOOKSTRUCT, message: u32) -> bool {
-        self.process_with_key_state(event, message, |key| unsafe { GetAsyncKeyState(key as i32) < 0 })
-    }
-
-    fn process_with_key_state(&mut self, event: &KBDLLHOOKSTRUCT, message: u32, is_down: impl FnMut(u16) -> bool) -> bool {
         let key = event.vkCode as u16;
         let down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
-        if down && matches!(key, VK_LCONTROL | VK_RCONTROL) {
-            // The asynchronous state still describes the state BEFORE this hook
-            // event. A fresh Ctrl down can therefore also clear its missed keyup.
-            // Only query keys we already track; keep this callback short.
-            self.tracker.reconcile_pressed(is_down);
+        self.last_event = Instant::now();
+        if let Ok(state) = self.registry.try_lock() {
+            self.snapshot = *state;
         }
-        let Ok(state) = self.registry.lock() else { return false; };
+        let state = self.snapshot;
         let capture = state.foreground_capture();
         if self.generation != state.generation || self.last_capture != capture {
             self.tracker.reset_taps();
@@ -209,7 +265,7 @@ impl HookContext {
             self.last_capture = capture;
         }
         let repeated = self.tracker.is_pressed(key);
-        let double_ctrl = self.tracker.update(key, down, self.started.elapsed().as_millis() as u64);
+        let double_ctrl = self.tracker.update(key, down, event.time as u64);
         // Remote-control and accessibility keyboards can mark their Ctrl input as
         // injected. Track complete taps as usual; Ctrl+C/V still cancels the
         // gesture through the non-Ctrl key, so our paste injection cannot open it.
@@ -242,17 +298,96 @@ impl HookContext {
 mod tests {
     use super::*;
 
+    #[test]
+    #[ignore = "real Windows input and deliberate removal of this test's own hook; run separately"]
+    fn native_double_ctrl_recovers_after_hook_loss() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput};
+        struct Listener(u32);
+        impl Drop for Listener {
+            fn drop(&mut self) {unsafe {PostThreadMessageW(self.0, WM_QUIT, 0, 0);}}
+        }
+        fn press(taps: usize) {
+            let inputs: Vec<_> = (0..taps).flat_map(|_| [0, KEYEVENTF_KEYUP]).map(|flags| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {ki: KEYBDINPUT {wVk: VK_LCONTROL, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: TEST_KEY_MARKER}},
+            }).collect();
+            assert_eq!(unsafe {SendInput(inputs.len() as u32, inputs.as_ptr(), std::mem::size_of::<INPUT>() as i32)}, inputs.len() as u32);
+        }
+        assert!(![VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(|key| unsafe {GetAsyncKeyState(key as i32) < 0}), "release modifiers before native input regression");
+        let registry = Arc::new(Mutex::new(Registry {double_ctrl: Some(ShortcutTarget::Clipboard), ..Registry::default()}));
+        let (events, receiver) = mpsc::channel();
+        let listener = Listener(start_keyboard_listener(registry, events).unwrap());
+        press(2);
+        assert!(matches!(receiver.recv_timeout(Duration::from_secs(3)), Ok(Action::Activate(_, NativeShortcut::DoubleCtrl))), "baseline native Ctrl double tap must arrive");
+        std::thread::sleep(Duration::from_millis(950));
+        press(1);
+        std::thread::sleep(Duration::from_millis(80));
+        press(1);
+        assert!(matches!(receiver.recv_timeout(Duration::from_secs(3)), Ok(Action::Activate(_, NativeShortcut::DoubleCtrl))), "hook replacement must preserve a Ctrl gesture in progress");
+        for _ in 0..3 {
+            assert_ne!(unsafe {PostThreadMessageW(listener.0, TEST_DROP_HOOK, 0, 0)}, 0);
+            assert!(matches!(receiver.recv_timeout(Duration::from_secs(3)), Ok(Action::HookLost)), "the test must acknowledge removal of its live hook");
+            std::thread::sleep(Duration::from_millis(1200));
+            press(2);
+            assert!(matches!(receiver.recv_timeout(Duration::from_secs(4)), Ok(Action::Activate(_, NativeShortcut::DoubleCtrl))), "after actual hook loss, subsequent native double Ctrl must recover");
+        }
+    }
+
     fn context(registry: Registry) -> (HookContext, mpsc::Receiver<Action>) {
         let (events, receiver) = mpsc::channel();
         (HookContext {
-            registry: Arc::new(Mutex::new(registry)), events,
+            registry: Arc::new(Mutex::new(registry)), snapshot: registry, events,
             tracker: CtrlDoubleTap::default(), swallowed_space: false,
-            started: Instant::now(), generation: 0, last_capture: None,
+            last_event: Instant::now(), generation: 0, last_capture: None,
         }, receiver)
     }
 
     fn event(key: u16, flags: u32) -> KBDLLHOOKSTRUCT {
         KBDLLHOOKSTRUCT { vkCode: key as u32, scanCode: 0, flags, time: 0, dwExtraInfo: 0 }
+    }
+
+    #[test]
+    fn stale_system_key_must_not_permanently_disable_native_double_ctrl() {
+        let (mut context, receiver) = context(Registry {double_ctrl: Some(ShortcutTarget::Clipboard), ..Registry::default()});
+        context.tracker.seed_pressed(0x85); // A logical F22 state without ongoing input.
+        for (time, message) in [(1000, WM_KEYDOWN), (1050, WM_KEYUP), (1150, WM_KEYDOWN), (1200, WM_KEYUP)] {
+            let mut input = event(VK_LCONTROL, 0);
+            input.time = time;
+            context.process(&input, message);
+        }
+        assert!(matches!(receiver.try_recv(), Ok(Action::Activate(_, NativeShortcut::DoubleCtrl))), "a stale global F22 state must not disable native Ctrl double tap");
+    }
+
+    #[test]
+    fn native_ctrl_uses_event_time_when_callback_delivery_is_delayed() {
+        let (mut context, receiver) = context(Registry {double_ctrl: Some(ShortcutTarget::Clipboard), ..Registry::default()});
+        for (time, message) in [(1000, WM_KEYDOWN), (1050, WM_KEYUP), (1150, WM_KEYDOWN), (1200, WM_KEYUP)] {
+            if message == WM_KEYUP {std::thread::sleep(Duration::from_millis(300));}
+            let mut input = event(VK_LCONTROL, 0);
+            input.time = time;
+            context.process(&input, message);
+        }
+        assert!(matches!(receiver.try_recv(), Ok(Action::Activate(_, NativeShortcut::DoubleCtrl))), "short physical taps remain short when their callbacks are delayed");
+    }
+
+    #[test]
+    fn native_callback_does_not_wait_for_a_busy_registry() {
+        let (mut context, receiver) = context(Registry {double_ctrl: Some(ShortcutTarget::Clipboard), ..Registry::default()});
+        let registry = context.registry.clone();
+        let guard = registry.lock().unwrap();
+        let (done, completed) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            for _ in 0..2 {
+                context.process(&event(VK_LCONTROL, 0), WM_KEYDOWN);
+                context.process(&event(VK_LCONTROL, 0), WM_KEYUP);
+            }
+            done.send(()).unwrap();
+        });
+        let responsive = completed.recv_timeout(Duration::from_millis(100)).is_ok();
+        drop(guard);
+        worker.join().unwrap();
+        assert!(responsive, "a shortcut registry lock must not stall Windows' keyboard hook");
+        assert!(matches!(receiver.try_recv(), Ok(Action::Activate(_, NativeShortcut::DoubleCtrl))));
     }
 
     #[test]
@@ -361,9 +496,10 @@ mod tests {
         // A keyup can be missed across desktop switches or another hook consuming it.
         // V is physically up, but the tracker still contains the old keydown.
         context.tracker.seed_pressed(0x56);
-        for _ in 0..2 {
-            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYDOWN, |_| false);
-            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYUP, |_| false);
+        for (time, message) in [(1000, WM_KEYDOWN), (1050, WM_KEYUP), (1150, WM_KEYDOWN), (1200, WM_KEYUP)] {
+            let mut input = event(VK_LCONTROL, 0);
+            input.time = time;
+            context.process(&input, message);
         }
         assert!(matches!(receiver.try_recv(), Ok(Action::Activate(ShortcutTarget::Clipboard, NativeShortcut::DoubleCtrl))),
             "a released stale V must not prevent subsequent double Ctrl activation");
@@ -374,23 +510,34 @@ mod tests {
         let (mut context, receiver) = context(Registry {
             double_ctrl: Some(ShortcutTarget::Clipboard), ..Registry::default()
         });
-        context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYDOWN, |_| false);
-        for _ in 0..2 {
-            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYDOWN, |_| false);
-            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYUP, |_| false);
+        context.process(&event(VK_LCONTROL, 0), WM_KEYDOWN);
+        context.tracker.reconcile_pressed(1000, |_| false); // The maintenance timer observes Ctrl up.
+        for (time, message) in [(1000, WM_KEYDOWN), (1050, WM_KEYUP), (1150, WM_KEYDOWN), (1200, WM_KEYUP)] {
+            let mut input = event(VK_LCONTROL, 0);
+            input.time = time;
+            context.process(&input, message);
         }
         assert!(matches!(receiver.try_recv(), Ok(Action::Activate(_, NativeShortcut::DoubleCtrl))));
-        context.tracker.seed_pressed(0x56);
-        for _ in 0..2 {
-            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYDOWN, |key| key == 0x56);
-            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYUP, |key| key == 0x56);
+        let mut v = event(0x56, 0);
+        v.time = 1500;
+        context.process(&v, WM_KEYDOWN);
+        for (time, message) in [(1510, WM_KEYDOWN), (1550, WM_KEYUP), (1610, WM_KEYDOWN), (1650, WM_KEYUP)] {
+            let mut input = event(VK_LCONTROL, 0);
+            input.time = time;
+            context.process(&input, message);
         }
         assert!(receiver.try_recv().is_err(), "a physically held V still blocks double Ctrl");
-        context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYDOWN, |_| false);
-        for _ in 0..5 {
-            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYDOWN, |key| key == VK_LCONTROL);
+        v.time = 1700;
+        context.process(&v, WM_KEYUP);
+        let mut ctrl = event(VK_LCONTROL, 0);
+        ctrl.time = 1800;
+        context.process(&ctrl, WM_KEYDOWN);
+        for time in 1801..1806 {
+            ctrl.time = time;
+            context.process(&ctrl, WM_KEYDOWN);
         }
-        context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYUP, |_| false);
+        ctrl.time = 1850;
+        context.process(&ctrl, WM_KEYUP);
         assert!(receiver.try_recv().is_err(), "auto-repeat cannot manufacture a second tap");
     }
 }
