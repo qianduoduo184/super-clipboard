@@ -5,6 +5,7 @@ import {extname, resolve, sep} from 'node:path';
 import {deflateSync} from 'node:zlib';
 import {chromium} from 'playwright';
 import {createDefaultSettings} from '../src/lib/settings-model.js';
+import {verifyPasteRegression} from './paste-regression.mjs';
 
 // Tests the real React pages and CSS using an isolated Tauri command fixture.
 // Clipboard writes, file opening and other Windows actions are recorded only.
@@ -118,7 +119,18 @@ try {
         async invoke(command, args = {}) {
           state.calls.push({command, args});
           if (command === 'plugin:window|is_visible') return state.visible;
-          if (command === 'hide_main_window' || command === 'show_main_window') return;
+          if (command === 'hide_main_window' || command === 'show_main_window') {
+            if (command === 'show_main_window' && args.expectedRevision != null && args.expectedRevision !== state.visibilityRevision) return;
+            state.visibilityRevision = (state.visibilityRevision ?? 0) + 1;
+            if (state.deferPaste) {
+              state.visible = command === 'show_main_window';
+              state.emit('main-window-visibility', state.visible);
+            }
+            return state.visibilityRevision;
+          }
+          if (['paste_item', 'batch_paste_items'].includes(command) && state.deferPaste) return new Promise((resolve, reject) => {
+            state.pendingPaste.push(failure => failure ? reject(new Error(failure)) : resolve());
+          });
           if (command === 'paste_item' && state.failPaste) throw new Error(state.failPaste);
           if (command === 'set_shortcut_capture') { state.captureTarget = args.target; return; }
           if (command === 'get_settings') return structuredClone(state.settings);
@@ -229,6 +241,8 @@ try {
     }, {defaults, version: manifest.version, permissions, failVersion: profile.colorScheme === 'dark'});
     await page.goto(base, {waitUntil: 'domcontentloaded', timeout: 30000});
     await page.getByRole('button', {name: '粘贴记录：第一条文本记录', exact: true}).waitFor();
+    await verifyPasteRegression(page, profile);
+    if (process.env.UI_PASTE_ONLY) {await context.close(); continue;}
     const assertStandardTheme = async () => {
       assert.equal(await page.evaluate(() => document.documentElement.dataset.appearance), 'standard');
       assert.equal(await page.locator('.app-shell').evaluate(element => getComputedStyle(element).backdropFilter), 'none');

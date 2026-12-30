@@ -27,6 +27,15 @@ impl CtrlDoubleTap {
         self.previous_up = None;
     }
 
+    pub fn reconcile_pressed(&mut self, mut is_down: impl FnMut(u16) -> bool) {
+        let before = self.pressed.len();
+        self.pressed.retain(|&key| is_down(key));
+        if self.pressed.len() != before {
+            // A missed release cancels the old gesture, but must not block new ones.
+            self.reset_taps();
+        }
+    }
+
     pub fn update(&mut self, key: u16, down: bool, time_ms: u64) -> bool {
         if down {
             if !self.pressed.insert(key) { return false; } // Auto-repeat.

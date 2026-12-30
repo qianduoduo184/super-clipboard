@@ -4,7 +4,7 @@ use tauri::{Emitter, WebviewWindow};
 
 static VISIBILITY_REVISION: AtomicU64 = AtomicU64::new(0);
 
-pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
+pub fn hide(window: &WebviewWindow) -> tauri::Result<u64> {
     window.hide()?;
     let revision = VISIBILITY_REVISION.fetch_add(1, Ordering::SeqCst) + 1;
     let _ = window.emit("main-window-visibility", false);
@@ -16,11 +16,26 @@ pub fn hide(window: &WebviewWindow) -> tauri::Result<()> {
             lower_memory(&window, revision);
         }
     });
-    Ok(())
+    Ok(revision)
 }
 
 pub fn show(window: &WebviewWindow) -> tauri::Result<()> {
-    let revision = VISIBILITY_REVISION.fetch_add(1, Ordering::SeqCst) + 1;
+    show_with_revision(window, None)
+}
+
+pub fn restore(window: &WebviewWindow, expected_revision: u64) -> tauri::Result<()> {
+    show_with_revision(window, Some(expected_revision))
+}
+
+fn reserve_show_revision(counter: &AtomicU64, expected: Option<u64>) -> Option<u64> {
+    match expected {
+        Some(revision) => counter.compare_exchange(revision, revision + 1, Ordering::SeqCst, Ordering::SeqCst).ok().map(|_| revision + 1),
+        None => Some(counter.fetch_add(1, Ordering::SeqCst) + 1),
+    }
+}
+
+fn show_with_revision(window: &WebviewWindow, expected: Option<u64>) -> tauri::Result<()> {
+    let Some(revision) = reserve_show_revision(&VISIBILITY_REVISION, expected) else {return Ok(());};
     let target = window.clone();
     window.run_on_main_thread(move || {
         if VISIBILITY_REVISION.load(Ordering::SeqCst) != revision {
@@ -56,6 +71,22 @@ pub fn show(window: &WebviewWindow) -> tauri::Result<()> {
         let _ = target.set_focus();
         let _ = target.emit("main-window-visibility", true);
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_paste_cannot_override_a_later_close_or_activation() {
+        let counter = AtomicU64::new(1); // Paste hid the window at revision 1.
+        assert_eq!(reserve_show_revision(&counter, Some(1)), Some(2));
+        assert_eq!(reserve_show_revision(&counter, Some(1)), None);
+        counter.store(3, Ordering::SeqCst); // The user closed or reopened it.
+        assert_eq!(reserve_show_revision(&counter, Some(1)), None);
+        assert_eq!(counter.load(Ordering::SeqCst), 3);
+        assert_eq!(reserve_show_revision(&counter, None), Some(4));
+    }
 }
 
 fn lower_memory(window: &WebviewWindow, revision: u64) {

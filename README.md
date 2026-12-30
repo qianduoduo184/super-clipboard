@@ -2,7 +2,7 @@
 
 super-clipboard 是一个 Windows 优先、高性能、独立运行的剪贴板管理应用。通过「点击即粘贴」的交互模式，实现快速访问剪贴板历史并自动粘贴到当前应用。
 
-**当前仓库版本：v1.1.26**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
+**当前仓库版本：v1.1.27**。`package.json`、`src-tauri/Cargo.toml` 和 `src-tauri/tauri.conf.json` 的版本号保持一致。以下功能说明以当前源码为准；已发布的安装包版本请查看 GitHub Releases。
 
 [![Release](https://img.shields.io/github/v/release/qianduoduo184/super-clipboard)](https://github.com/qianduoduo184/super-clipboard/releases)
 [![CI](https://github.com/qianduoduo184/super-clipboard/actions/workflows/ci.yml/badge.svg)](https://github.com/qianduoduo184/super-clipboard/actions)
@@ -355,7 +355,14 @@ chore: 构建/工具链相关
 - 自定义日志目录在启动生效，错误回退与实际路径可通过诊断日志确认。
 - NSIS 改为简体中文，完成页记忆桌面快捷方式与运行选项；旧 TODO 已归档并整理。
 
-### v1.1.26（当前仓库版本）
+### v1.1.27（当前仓库版本）
+
+- 修复漏掉按键松开事件后，长时间无法通过双击 Ctrl 唤起剪贴板。
+- 单条与批量粘贴共用执行保护，忽略按住 Enter / Ctrl 数字产生的重复事件。
+- 粘贴失败的窗口恢复受操作序号保护，用户关闭后旧请求不会再次弹窗。
+- 详细原因与回归说明见 [v1.1.27 发布说明](docs/RELEASE_v1.1.27.md)。
+
+### v1.1.26
 
 - 液态玻璃改为可选的独立主题，默认使用标准主题；亮色、暗色和跟随系统独立设置。
 - 玻璃材质、圆角、高光与动效仅在选择液态玻璃时启用，标准主题恢复普通不透明外观。

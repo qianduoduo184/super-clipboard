@@ -112,6 +112,26 @@ fn regression_ready(app: AppHandle) {
         println!(
             "PASS: 10 native hide/show cycles stayed responsive and delivered visibility events"
         );
+        let (done, completed) = mpsc::channel();
+        dispatcher.run_on_main_thread(move || {
+            let result = (|| -> tauri::Result<()> {
+                let paste_revision = window_lifecycle::hide(&window)?;
+                // A native close arrives while the paste request is still pending.
+                window_lifecycle::hide(&window)?;
+                window_lifecycle::restore(&window, paste_revision)?;
+                if window.is_visible()? {return Err(tauri::Error::WindowNotFound);}
+                window_lifecycle::show(&window)?;
+                let current_revision = window_lifecycle::hide(&window)?;
+                window_lifecycle::restore(&window, current_revision)?;
+                if !window.is_visible()? {return Err(tauri::Error::WindowNotFound);}
+                Ok(())
+            })();
+            let _ = done.send(result.map_err(|error| error.to_string()));
+        }).expect("schedule failed paste restoration regression");
+        match completed.recv_timeout(Duration::from_secs(3)) {
+            Ok(Ok(())) => println!("PASS: current failed paste restores; a later native close blocks stale restoration"),
+            other => {eprintln!("FAIL: failed paste restoration: {other:?}"); std::process::exit(1);}
+        }
         std::process::exit(0);
     });
 }

@@ -228,6 +228,8 @@ export default function App() {
   const historyVisible = windowVisible && !featuresOpen && !settingsOpen && activeView === 'clipboard';
   const historyVisibleRef = useRef(historyVisible);
   historyVisibleRef.current = historyVisible;
+  const pasteBusyRef = useRef(false);
+  const pasteDismissRevisionRef = useRef(0);
   const historyDirtyRef = useRef(true);
   const historyEventRevisionRef = useRef(0);
   const lastHistoryQueryRef = useRef<string | null>(null);
@@ -316,16 +318,10 @@ export default function App() {
 
     const activeDelimiter = delimiter === 'custom' ? customDelimiter : delimiter;
     if (backendAvailable) {
-      try {
-        await hideMainWindow();
-        await batchPasteItems(orderedSelectedIds, activeDelimiter);
+      await runPaste(() => batchPasteItems(orderedSelectedIds, activeDelimiter), () => {
         setStatusMessage(`已拼接粘贴 ${orderedSelectedIds.length} 项记录`);
         clearSelection();
-      } catch (error) {
-        await showMainWindow();
-        await getCurrentWindow().setFocus();
-        setStatusMessage(getErrorMessage(error, '批量粘贴失败'));
-      }
+      }, '批量粘贴失败');
       return;
     }
 
@@ -554,6 +550,9 @@ export default function App() {
 
     currentWindow
       .onFocusChanged(({ payload: focused }) => {
+        // Restoring the external paste target changes focus too. Its hide/show
+        // belongs to runPaste, so blur must not invalidate that operation.
+        if (!focused && pasteBusyRef.current) return;
         const revision = ++visibilityRevision;
         if (focused) setWindowVisible(true);
         if (!focused && !featuresOpenRef.current && !settingsOpenRef.current && activeViewRef.current === 'clipboard') {
@@ -870,20 +869,36 @@ export default function App() {
   }
 
   async function pasteAndHideItem(item: ClipboardItem, plainText?: boolean) {
-    setSelectedId(item.id);
     if (backendAvailable) {
-      try {
-        await hideMainWindow();
+      await runPaste(async () => {
+        setSelectedId(item.id);
         await pasteItem(item.id, plainText);
+      }, () => {
         setStatusMessage('已粘贴当前记录');
-      } catch (error) {
-        await showMainWindow();
-        await getCurrentWindow().setFocus();
-        setStatusMessage(getErrorMessage(error, '粘贴失败'));
-      }
+      }, '粘贴失败');
       return;
     }
+    setSelectedId(item.id);
     await navigator.clipboard?.writeText(item.preview);
+  }
+
+  async function runPaste(operation: () => Promise<void>, onSuccess: () => void, failureMessage: string) {
+    if (pasteBusyRef.current || (isTauri() && !historyVisibleRef.current)) return;
+    pasteBusyRef.current = true;
+    const dismissRevision = pasteDismissRevisionRef.current;
+    let hiddenRevision: number | undefined;
+    try {
+      hiddenRevision = await hideMainWindow();
+      await operation();
+      onSuccess();
+    } catch (error) {
+      setStatusMessage(getErrorMessage(error, failureMessage));
+      if (hiddenRevision !== undefined && dismissRevision === pasteDismissRevisionRef.current) {
+        await showMainWindow(hiddenRevision).catch(() => {});
+      }
+    } finally {
+      pasteBusyRef.current = false;
+    }
   }
 
   async function pasteListItem(item: ClipboardItem) {
@@ -934,6 +949,7 @@ export default function App() {
         setQuery('');
       } else {
         // Hide window and clear search
+        ++pasteDismissRevisionRef.current;
         setQuery('');
         void hideMainWindow();
       }
@@ -951,6 +967,7 @@ export default function App() {
 
     if (settingsOpen || visibleItems.length === 0) return;
     const quickIndex=numberPasteIndex(event);
+    if (event.repeat && (event.key === 'Enter' || quickIndex !== null)) {event.preventDefault(); return;}
     if(quickIndex!==null){event.preventDefault();const item=visibleItems[quickIndex];if(item) void pasteAndHideItem(item);return;}
     const target = event.target as HTMLElement;
     if (target.closest('button, details, .workspace-scope, [role="separator"]') || target.tagName === 'SELECT' || (target.tagName === 'INPUT' && (target as HTMLInputElement).type === 'checkbox')) return;

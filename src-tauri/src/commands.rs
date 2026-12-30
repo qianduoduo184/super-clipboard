@@ -4,15 +4,18 @@ use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_updater::UpdaterExt;
 
 #[tauri::command]
-pub fn hide_main_window(app: AppHandle) -> Result<(), String> {
+pub fn hide_main_window(app: AppHandle) -> Result<u64, String> {
     let window = app.get_webview_window("main").ok_or("主窗口不可用")?;
     crate::system::window_lifecycle::hide(&window).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
-pub fn show_main_window(app: AppHandle) -> Result<(), String> {
+pub fn show_main_window(app: AppHandle, expected_revision: Option<u64>) -> Result<(), String> {
     let window = app.get_webview_window("main").ok_or("主窗口不可用")?;
-    crate::system::window_lifecycle::show(&window).map_err(|error| error.to_string())
+    match expected_revision {
+        Some(revision) => crate::system::window_lifecycle::restore(&window, revision),
+        None => crate::system::window_lifecycle::show(&window),
+    }.map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

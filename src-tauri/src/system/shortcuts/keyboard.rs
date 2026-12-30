@@ -189,8 +189,18 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
 
 impl HookContext {
     fn process(&mut self, event: &KBDLLHOOKSTRUCT, message: u32) -> bool {
+        self.process_with_key_state(event, message, |key| unsafe { GetAsyncKeyState(key as i32) < 0 })
+    }
+
+    fn process_with_key_state(&mut self, event: &KBDLLHOOKSTRUCT, message: u32, is_down: impl FnMut(u16) -> bool) -> bool {
         let key = event.vkCode as u16;
         let down = matches!(message, WM_KEYDOWN | WM_SYSKEYDOWN);
+        if down && matches!(key, VK_LCONTROL | VK_RCONTROL) {
+            // The asynchronous state still describes the state BEFORE this hook
+            // event. A fresh Ctrl down can therefore also clear its missed keyup.
+            // Only query keys we already track; keep this callback short.
+            self.tracker.reconcile_pressed(is_down);
+        }
         let Ok(state) = self.registry.lock() else { return false; };
         let capture = state.foreground_capture();
         if self.generation != state.generation || self.last_capture != capture {
@@ -341,5 +351,46 @@ mod tests {
         context.process(&event(VK_LCONTROL, LLKHF_INJECTED), WM_KEYDOWN);
         context.process(&event(VK_LCONTROL, LLKHF_INJECTED), WM_KEYUP);
         assert!(receiver.try_recv().is_err(), "Ctrl+C followed by one Ctrl tap is not a double tap");
+    }
+
+    #[test]
+    fn released_key_with_missing_keyup_must_not_disable_double_ctrl_forever() {
+        let (mut context, receiver) = context(Registry {
+            double_ctrl: Some(ShortcutTarget::Clipboard), ..Registry::default()
+        });
+        // A keyup can be missed across desktop switches or another hook consuming it.
+        // V is physically up, but the tracker still contains the old keydown.
+        context.tracker.seed_pressed(0x56);
+        for _ in 0..2 {
+            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYDOWN, |_| false);
+            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYUP, |_| false);
+        }
+        assert!(matches!(receiver.try_recv(), Ok(Action::Activate(ShortcutTarget::Clipboard, NativeShortcut::DoubleCtrl))),
+            "a released stale V must not prevent subsequent double Ctrl activation");
+    }
+
+    #[test]
+    fn missing_ctrl_keyup_recovers_but_physically_held_keys_and_repeat_still_block() {
+        let (mut context, receiver) = context(Registry {
+            double_ctrl: Some(ShortcutTarget::Clipboard), ..Registry::default()
+        });
+        context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYDOWN, |_| false);
+        for _ in 0..2 {
+            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYDOWN, |_| false);
+            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYUP, |_| false);
+        }
+        assert!(matches!(receiver.try_recv(), Ok(Action::Activate(_, NativeShortcut::DoubleCtrl))));
+        context.tracker.seed_pressed(0x56);
+        for _ in 0..2 {
+            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYDOWN, |key| key == 0x56);
+            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYUP, |key| key == 0x56);
+        }
+        assert!(receiver.try_recv().is_err(), "a physically held V still blocks double Ctrl");
+        context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYDOWN, |_| false);
+        for _ in 0..5 {
+            context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYDOWN, |key| key == VK_LCONTROL);
+        }
+        context.process_with_key_state(&event(VK_LCONTROL, 0), WM_KEYUP, |_| false);
+        assert!(receiver.try_recv().is_err(), "auto-repeat cannot manufacture a second tap");
     }
 }
